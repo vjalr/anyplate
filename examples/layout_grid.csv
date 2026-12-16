@@ -1,0 +1,21 @@
+Plate layout: condition
+,1,2,3,4,5,6,7,8,9,10,11,12
+A,DMSO,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Staurosporine
+B,DMSO,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Staurosporine
+C,DMSO,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Staurosporine
+D,DMSO,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Staurosporine
+E,DMSO,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Staurosporine
+F,DMSO,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Cisplatin,Staurosporine
+G,DMSO,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Doxorubicin,Staurosporine
+H,DMSO,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Paclitaxel,Staurosporine
+
+Plate layout: dose
+,1,2,3,4,5,6,7,8,9,10,11,12
+A,,50.0,12.5,3.125,0.781,0.195,0.0488,0.0122,0.00305,0.000763,0.000191,
+B,,50.0,12.5,3.125,0.781,0.195,0.0488,0.0122,0.00305,0.000763,0.000191,
+C,,50.0,12.5,3.125,0.781,0.195,0.0488,0.0122,0.00305,0.000763,0.000191,
+D,,50.0,12.5,3.125,0.781,0.195,0.0488,0.0122,0.00305,0.000763,0.000191,
+E,,50.0,12.5,3.125,0.781,0.195,0.0488,0.0122,0.00305,0.000763,0.000191,
+F,,50.0,12.5,3.125,0.781,0.195,0.0488,0.0122,0.00305,0.000763,0.000191,
+G,,50.0,12.5,3.125,0.781,0.195,0.0488,0.0122,0.00305,0.000763,0.000191,
+H,,50.0,12.5,3.125,0.781,0.195,0.0488,0.0122,0.00305,0.000763,0.000191,

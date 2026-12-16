@@ -1,0 +1,203 @@
+"""Decide whether a plate is worth analysing.
+
+A plate can look fine and still be ruined: the edges dried out, the controls
+drifted apart, one well had a bubble. These checks are the ones screening
+labs run by eye, written down so they run the same way every time.
+
+Nothing here changes your data. It only reports.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+# Where a plate stops being usable. Z' above 0.5 is the usual bar for a
+# screening assay; between 0 and 0.5 the assay works but separates poorly.
+Z_PRIME_GOOD = 0.5
+Z_PRIME_USABLE = 0.0
+CONTROL_CV_WARN = 20.0          # per cent
+EDGE_EFFECT_WARN = 10.0         # per cent difference between edge and inside
+
+
+@dataclass
+class Check:
+    name: str
+    verdict: str                # "pass", "warn" or "fail"
+    value: float | None
+    message: str
+
+    @property
+    def symbol(self) -> str:
+        return {"pass": "OK", "warn": "WARN", "fail": "FAIL"}[self.verdict]
+
+
+@dataclass
+class PlateReport:
+    plate: str
+    checks: list[Check]
+
+    @property
+    def verdict(self) -> str:
+        verdicts = [check.verdict for check in self.checks]
+        if "fail" in verdicts:
+            return "fail"
+        return "warn" if "warn" in verdicts else "pass"
+
+    def as_table(self) -> pd.DataFrame:
+        return pd.DataFrame([{"plate": self.plate, "check": check.name,
+                              "verdict": check.verdict, "value": check.value,
+                              "detail": check.message} for check in self.checks])
+
+
+def _cv(values: np.ndarray) -> float:
+    values = values[~np.isnan(values)]
+    if len(values) < 2 or np.mean(values) == 0:
+        return float("nan")
+    return float(abs(np.std(values, ddof=1) / np.mean(values)) * 100)
+
+
+def z_prime(negative: np.ndarray, positive: np.ndarray) -> float:
+    """Z'-factor, the standard measure of how well two controls separate.
+
+    1 is perfect, above 0.5 is a good screening assay, below 0 means the
+    controls overlap and nothing on the plate can be trusted.
+    """
+    negative = negative[~np.isnan(negative)]
+    positive = positive[~np.isnan(positive)]
+    if len(negative) < 2 or len(positive) < 2:
+        return float("nan")
+    separation = abs(np.mean(negative) - np.mean(positive))
+    if separation == 0:
+        return float("-inf")
+    spread = 3 * (np.std(negative, ddof=1) + np.std(positive, ddof=1))
+    return float(1 - spread / separation)
+
+
+def _edge_wells(data: pd.DataFrame) -> pd.Series:
+    rows, cols = data["row"], data["col"]
+    return ((rows == rows.min()) | (rows == rows.max())
+            | (cols == cols.min()) | (cols == cols.max()))
+
+
+def check_plate(data: pd.DataFrame, plate: str) -> PlateReport:
+    """Run every check on one plate."""
+    plate_data = data[data["plate"] == plate]
+    checks: list[Check] = []
+
+    values = plate_data["value"].to_numpy(dtype=float)
+    readable = int(np.sum(~np.isnan(values)))
+    missing = len(values) - readable
+    checks.append(Check(
+        "Wells read", "pass" if missing == 0 else ("warn" if missing <= 0.05 * len(values) else "fail"),
+        float(readable),
+        f"{readable} of {len(values)} wells had a number" +
+        ("." if missing == 0 else f"; {missing} did not.")))
+
+    roles = plate_data.get("role", pd.Series(["sample"] * len(plate_data)))
+    negative = plate_data.loc[roles == "negative", "value"].to_numpy(dtype=float)
+    positive = plate_data.loc[roles == "positive", "value"].to_numpy(dtype=float)
+
+    if len(negative) >= 2 and len(positive) >= 2:
+        score = z_prime(negative, positive)
+        if np.isnan(score):
+            verdict, message = "warn", "Could not be worked out."
+        elif score >= Z_PRIME_GOOD:
+            verdict, message = "pass", "Controls separate well."
+        elif score >= Z_PRIME_USABLE:
+            verdict, message = "warn", ("Controls separate, but not cleanly. "
+                                        "Usable for a dose-response, poor for screening.")
+        else:
+            verdict, message = "fail", ("Controls overlap. Results from this plate "
+                                        "cannot be trusted.")
+        checks.append(Check("Z'-factor", verdict,
+                            None if np.isnan(score) else round(score, 3),
+                            message))
+    else:
+        checks.append(Check("Z'-factor", "warn", None,
+                            "Needs at least 2 negative and 2 positive control wells. "
+                            "Mark them in the plate map."))
+
+    for label, control in (("Negative controls", negative), ("Positive controls", positive)):
+        if len(control) >= 2:
+            spread = _cv(control)
+            verdict = "pass" if spread <= CONTROL_CV_WARN else "warn"
+            checks.append(Check(f"{label} spread", verdict, round(spread, 1),
+                                f"Variation between {label.lower()} is {spread:.1f}%" +
+                                ("." if verdict == "pass"
+                                 else f", above the usual {CONTROL_CV_WARN:.0f}% limit.")))
+
+    # Edge effects: compare like with like, using whichever role has most wells.
+    if len(plate_data) >= 24:
+        busiest = roles.value_counts().idxmax() if len(roles) else "sample"
+        same_role = plate_data[roles == busiest]
+        if len(same_role) >= 12:
+            edge = same_role.loc[_edge_wells(same_role), "value"].to_numpy(dtype=float)
+            inside = same_role.loc[~_edge_wells(same_role), "value"].to_numpy(dtype=float)
+            edge, inside = edge[~np.isnan(edge)], inside[~np.isnan(inside)]
+            if len(edge) >= 3 and len(inside) >= 3 and np.mean(inside) != 0:
+                difference = (np.mean(edge) - np.mean(inside)) / np.mean(inside) * 100
+                verdict = "pass" if abs(difference) <= EDGE_EFFECT_WARN else "warn"
+                direction = "higher" if difference > 0 else "lower"
+                checks.append(Check("Edge effect", verdict, round(float(difference), 1),
+                                    f"Edge wells read {abs(difference):.1f}% {direction} "
+                                    f"than inner wells ({busiest} wells)." +
+                                    ("" if verdict == "pass"
+                                     else " Often evaporation; consider filling the outer wells with buffer.")))
+
+    outliers = find_outliers(plate_data)
+    if len(outliers):
+        checks.append(Check("Outlier wells", "warn", float(len(outliers)),
+                            "Unusual compared with their own replicates: "
+                            + ", ".join(outliers["well"].head(8))
+                            + ("..." if len(outliers) > 8 else "")))
+    else:
+        checks.append(Check("Outlier wells", "pass", 0.0,
+                            "No well stood out from its replicates."))
+
+    return PlateReport(plate=plate, checks=checks)
+
+
+def find_outliers(data: pd.DataFrame, threshold: float = 3.5,
+                  min_difference: float = 15.0) -> pd.DataFrame:
+    """Flag wells far from their own replicate group.
+
+    Uses the median and the median absolute deviation, so one bad well cannot
+    hide another. Wells are only compared with wells of the same condition and
+    dose, and a group needs at least three wells. With triplicates this finds
+    an obvious bad well but cannot be strict: treat it as something to look
+    at, not proof.
+
+    A well must be both statistically odd and meaningfully different (by
+    default at least 15% from the group median). Without that second rule,
+    three nearly identical wells make the third one look like an outlier
+    because the spread between them is almost zero.
+    """
+    keys = [key for key in ("plate", "condition", "dose", "role")
+            if key in data.columns]
+    if not keys:
+        return data.iloc[0:0]
+
+    flagged = []
+    for _, group in data.groupby(keys, dropna=False):
+        values = group["value"].to_numpy(dtype=float)
+        usable = ~np.isnan(values)
+        if usable.sum() < 3:
+            continue
+        median = np.median(values[usable])
+        deviation = np.median(np.abs(values[usable] - median))
+        if deviation == 0:
+            continue
+        scores = 0.6745 * (values - median) / deviation
+        relative = np.abs(values - median) / abs(median) * 100 if median else np.full_like(values, np.inf)
+        hit = usable & (np.abs(scores) > threshold) & (relative > min_difference)
+        if hit.any():
+            flagged.append(group[hit])
+    return pd.concat(flagged) if flagged else data.iloc[0:0]
+
+
+def check_all(data: pd.DataFrame) -> list[PlateReport]:
+    """Run the checks on every plate in the table."""
+    return [check_plate(data, plate) for plate in data["plate"].unique()]

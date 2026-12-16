@@ -1,0 +1,141 @@
+# anyplate
+
+**Read any plate reader file. Check it, fit curves, get a report. All on your own computer.**
+
+Every plate reader exports something different, and usually something awkward:
+twenty lines of machine settings on top, a grid in the middle, European decimal
+commas, two plates in one file, or a long list of wells. So the first hour of
+every analysis is spent reshaping data in Excel before any real tool will touch it.
+
+anyplate starts one step earlier than the other tools: give it whatever the
+instrument produced and it works out the shape for itself.
+
+```bash
+pip install git+https://github.com/vjalr/anyplate
+anyplate demo
+```
+
+<p align="center">
+  <img src="docs/dose_response.png" width="640" alt="Dose-response curves fitted from a 96-well plate">
+</p>
+
+## What it does
+
+```bash
+anyplate analyse raw_from_the_machine.csv --layout my_plate_map.csv --out results/
+```
+
+1. **Reads the file.** Grid or list, CSV, TSV, TXT or Excel, one plate or many,
+   96 / 384 / 1536 wells. No reformatting, no template to fill in.
+2. **Attaches your plate map.** Written as a grid of labels, or as a table with
+   a `well` column (a liquid handler transfer list works as it is). Control wells are
+   recognised from the words people actually use: DMSO, vehicle, untreated.
+3. **Checks the plate.** Z'-factor, control spread, edge effects, outlier wells,
+   each with a plain-English verdict rather than a number you have to interpret.
+4. **Fits dose-response curves.** IC50 with a confidence interval, Hill slope
+   and R², using the same four-parameter logistic as GraphPad Prism and the R
+   `drc` package, so you can check the answer against either.
+5. **Writes one report.** A single HTML file with the pictures inside it, plus
+   tidy CSVs. It records every setting used, so the analysis can be repeated
+   six months later.
+
+## It catches things you would otherwise miss
+
+The demo plate has a bad well hidden in it — D5, the dark square:
+
+<p align="center">
+  <img src="docs/plate.png" width="520" alt="Plate heatmap with one obviously bad well">
+</p>
+
+anyplate flags it, and that matters more than it sounds. That single well shifts
+the Doxorubicin IC50 from **4.6 to 5.4 µM** and drops the fit quality from
+R² 0.98 to 0.84. The report tells you, instead of letting a quietly wrong number
+reach a figure:
+
+<p align="center">
+  <img src="docs/report.png" width="700" alt="The HTML report, showing quality checks and fitted curves">
+</p>
+
+Flagged wells are **not** dropped automatically — silently discarding data is
+how bad papers happen. Run `--exclude-outliers` when you have decided to
+exclude them, and the report records that you did.
+
+The example data is **computer-generated**: a formula plus random noise, built
+from IC50 values chosen in advance so the answer is knowable. No real
+experiment is involved, and the three drugs are textbook reference compounds.
+
+## Offline, and you can check that it is
+
+anyplate reads files from your disk and writes files to your disk. There is no
+account, no upload and no telemetry. Turn your wifi off and it behaves exactly
+the same — one of the tests fails if any part of the library so much as opens
+a socket.
+
+This matters because unpublished results and patient-derived samples should not
+be pasted into a cloud service, and many universities now say so in writing.
+
+## Use it from Python
+
+```python
+import anyplate as ap
+
+plate  = ap.read_plate("whatever_the_machine_gave_me.csv")
+wells  = ap.apply_layout(plate.data, ap.read_layout("plate_map.csv"))
+
+for report in ap.check_all(wells):
+    print(report.plate, report.verdict)
+
+wells = ap.normalise(wells)                 # % of the untreated control
+print(ap.fit_dose_response(wells))          # IC50, Hill slope, R²
+```
+
+`plate.data` is a tidy table — `plate | well | row | col | readout | value` —
+so if you only want the parsing, take that and do the rest yourself.
+
+## How it compares
+
+| | anyplate | GraphPad Prism | Thunor | AutoPlate | SynergyFinder |
+|---|---|---|---|---|---|
+| Reads raw instrument files as they come | **yes** | no, paste it in | specific formats | specific columns | no, reformat first |
+| Runs offline on a laptop | yes | yes | self-hosted server | R / Shiny | web app |
+| Automatic quality checks | **yes** | no | some | yes | outlier detection |
+| Dose-response curves | yes | yes | yes | yes | yes |
+| Drug combination synergy | not yet | no | no | no | **yes, the best** |
+| Cost | free, MIT | ~$260/year | free | free | free |
+
+anyplate is not trying to beat those tools at statistics — they are published,
+peer-reviewed and good. It does the unglamorous part none of them do, and then
+hands over clean data. For synergy, use SynergyFinder; export `wells.csv` and
+it will take it.
+
+## Install
+
+```bash
+pip install git+https://github.com/vjalr/anyplate
+```
+
+Not on PyPI yet, so install it from here for now.
+
+Python 3.10 or newer. Needs pandas, numpy, scipy, matplotlib and openpyxl —
+nothing exotic, no GPU, no AI model, about 150 MB of dependencies.
+
+## If your file does not read
+
+Open an issue with an example file (anonymised if you need to) and the
+instrument it came from. The parser is the point of this project, so a format
+it cannot read is a bug worth fixing.
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+40 tests, including one that builds a plate from known IC50 values and checks
+the fit recovers them.
+
+## Licence
+
+MIT. Free for any use, including commercial. If it helps your work, a mention
+in the methods section is appreciated but not required.

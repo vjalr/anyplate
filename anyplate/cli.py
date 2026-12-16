@@ -1,0 +1,206 @@
+"""The command line, for people who do not want to write Python.
+
+    anyplate demo                      try it with example files
+    anyplate read FILE                 show what anyplate found in a file
+    anyplate analyse FILE --layout MAP  the whole thing, into a report
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+from . import __version__
+from .fit import fit_dose_response, normalise
+from .layout import apply_layout, read_layout
+from .qc import check_all
+from .read import PlateReadError, read_plate
+from .report import write_report
+
+TICK, CROSS = "✓", "✗"
+
+
+def _say(text: str = "") -> None:
+    print(text, flush=True)
+
+
+def _describe(plate) -> None:
+    _say(f"{TICK} Read {plate.source.name}")
+    _say(f"  Shape      {plate.layout} "
+         f"({'a grid like the plate' if plate.layout == 'grid' else 'one row per well'})")
+    _say(f"  Plates     {len(plate.plates)}: {', '.join(plate.plates[:4])}"
+         + (" ..." if len(plate.plates) > 4 else ""))
+    _say(f"  Wells      {len(plate.data)}"
+         + (f" ({plate.plate_size}-well plate)" if plate.plate_size else ""))
+    values = plate.data["value"].dropna()
+    if len(values):
+        _say(f"  Readings   {values.min():,.0f} to {values.max():,.0f}")
+    for note in plate.notes:
+        _say(f"  Note       {note}")
+
+
+def command_read(args) -> int:
+    plate = read_plate(args.file)
+    _describe(plate)
+    _say()
+    _say(plate.data.head(12).to_string(index=False))
+    if len(plate.data) > 12:
+        _say(f"... and {len(plate.data) - 12} more wells")
+    return 0
+
+
+def command_analyse(args) -> int:
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    plate = read_plate(args.file, plate_size=args.plate_size)
+    _describe(plate)
+    wells = plate.data
+
+    if args.layout:
+        layout = read_layout(args.layout)
+        wells = apply_layout(wells, layout)
+        described = [c for c in layout.columns if c != "well"]
+        _say(f"{TICK} Read the plate map ({', '.join(described)})")
+    else:
+        _say("  No plate map given, so only the quality checks can run.")
+        _say("  Add --layout to get normalisation and dose-response curves.")
+
+    _say()
+    checks = check_all(wells)
+    for report in checks:
+        mark = {"pass": TICK, "warn": "!", "fail": CROSS}[report.verdict]
+        _say(f"{mark} {report.plate}: {report.verdict.upper()}")
+        for check in report.checks:
+            if check.verdict != "pass" or args.verbose:
+                _say(f"    [{check.symbol}] {check.name}: {check.message}")
+
+    fits = None
+    if args.layout and "dose" in wells.columns and not args.no_fit:
+        wells = normalise(wells)
+        for note in wells.attrs.get("normalisation_notes", []):
+            _say(f"  Note: {note}")
+        try:
+            fits = fit_dose_response(wells, exclude_outliers=args.exclude_outliers)
+            _say()
+            if len(fits):
+                shown = fits[["condition", "n_points", "ic50", "ic50_low",
+                              "ic50_high", "hill", "r_squared"]].copy()
+                _say(shown.to_string(index=False))
+                for _, row in fits.iterrows():
+                    if row["note"]:
+                        _say(f"  ! {row['condition']}: {row['note']}")
+        except ValueError as error:
+            _say(f"  Could not fit curves: {error}")
+
+    settings = {
+        "anyplate version": __version__,
+        "data file": str(Path(args.file).resolve()),
+        "file read as": plate.layout,
+        "plate map": str(Path(args.layout).resolve()) if args.layout else "none",
+        "plate size": plate.plate_size or "not recognised",
+        "normalised": "yes, to each plate's own controls" if fits is not None else "no",
+        "curve model": "four-parameter logistic",
+        "flagged wells excluded from fit": "yes" if args.exclude_outliers else "no",
+        "run on": "this computer, offline",
+    }
+
+    wells.to_csv(out / "wells.csv", index=False)
+    pd.concat([report.as_table() for report in checks]).to_csv(
+        out / "quality_checks.csv", index=False)
+    if fits is not None and len(fits):
+        fits.to_csv(out / "dose_response.csv", index=False)
+    report_path = write_report(out / "report.html", wells=wells, source=args.file,
+                               checks=checks, fits=fits, settings=settings)
+
+    _say()
+    _say(f"{TICK} Written to {out}/")
+    _say(f"    report.html         open this one")
+    _say(f"    wells.csv           every well, tidy")
+    _say(f"    quality_checks.csv  the checks above")
+    if fits is not None and len(fits):
+        _say(f"    dose_response.csv   IC50 values")
+    return 0 if all(r.verdict != "fail" for r in checks) else 2
+
+
+def command_demo(args) -> int:
+    from .demo import truth, write_examples
+
+    folder = Path(args.out)
+    examples = folder / "examples"
+    _say("Making example files that look like real instrument exports...")
+    for path in write_examples(examples):
+        _say(f"  {path}")
+    _say()
+    _say("Reading each of them, to show that the shape does not matter:")
+    for name in ("grid_with_preamble.csv", "tabs_two_plates.txt", "long_format.csv",
+                 "plate.xlsx"):
+        plate = read_plate(examples / name)
+        _say(f"  {TICK} {name:24s} {len(plate.data):4d} wells, "
+             f"{len(plate.plates)} plate(s), read as {plate.layout}")
+    _say()
+    _say("Now the full analysis of the first one:")
+    _say()
+
+    arguments = argparse.Namespace(
+        file=str(examples / "grid_with_preamble.csv"),
+        layout=str(examples / "layout_table.csv"),
+        out=str(folder / "results"), plate_size=None, no_fit=False,
+        exclude_outliers=args.exclude_outliers, verbose=args.verbose)
+    code = command_analyse(arguments)
+
+    _say()
+    _say("The demo data was built from these IC50 values, so you can check the answer:")
+    _say(truth().to_string(index=False))
+    if not args.exclude_outliers:
+        _say()
+        _say("One well in the demo has a bubble in it. The quality check finds it.")
+        _say("Run `anyplate demo --exclude-outliers` to see what the curve looks")
+        _say("like without it.")
+    return code
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="anyplate",
+        description="Read any plate reader file, check it and fit curves. Offline.")
+    parser.add_argument("--version", action="version", version=f"anyplate {__version__}")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    read = commands.add_parser("read", help="show what anyplate finds in a file")
+    read.add_argument("file")
+    read.set_defaults(run=command_read)
+
+    analyse = commands.add_parser("analyse", help="the whole analysis, into a report")
+    analyse.add_argument("file", help="whatever the instrument exported")
+    analyse.add_argument("--layout", help="plate map: what was in each well")
+    analyse.add_argument("--out", default="anyplate_results", help="where to write results")
+    analyse.add_argument("--plate-size", type=int, default=None,
+                         help="96, 384, 1536... normally worked out from the file")
+    analyse.add_argument("--exclude-outliers", action="store_true",
+                         help="leave flagged wells out of the curve fit")
+    analyse.add_argument("--no-fit", action="store_true", help="checks only, no curves")
+    analyse.add_argument("-v", "--verbose", action="store_true", help="show every check")
+    analyse.set_defaults(run=command_analyse)
+
+    demo = commands.add_parser("demo", help="try it with example files")
+    demo.add_argument("--out", default="anyplate_demo", help="where to write the demo")
+    demo.add_argument("--exclude-outliers", action="store_true")
+    demo.add_argument("-v", "--verbose", action="store_true")
+    demo.set_defaults(run=command_demo)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.run(args)
+    except PlateReadError as error:
+        _say(f"{CROSS} {error}")
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

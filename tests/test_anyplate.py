@@ -1,0 +1,275 @@
+"""Tests for anyplate.
+
+The important ones check that a known answer comes back out: the demo data is
+built from IC50 values we choose, so the fit has something to be right or
+wrong about.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import anyplate as ap
+from anyplate.demo import DRUGS, _demo_wells, write_examples
+from anyplate.read import (PlateReadError, guess_plate_size, index_to_row_label,
+                           row_label_to_index, to_number)
+
+
+@pytest.fixture(scope="module")
+def examples(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("examples")
+    write_examples(folder)
+    return folder
+
+
+# ---------------------------------------------------------------- small parts
+
+@pytest.mark.parametrize("label,index", [("A", 0), ("H", 7), ("P", 15),
+                                         ("AA", 26), ("AF", 31)])
+def test_row_labels_go_both_ways(label, index):
+    assert row_label_to_index(label) == index
+    assert index_to_row_label(index) == label
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("1234", 1234.0), ("1,234", 1234.0), ("1.234,56", 1234.56),
+    ("1,234.56", 1234.56), ("12,5", 12.5), ("  42  ", 42.0),
+    ("OVRFLW", None), ("n/a", None), ("", None), (None, None),
+])
+def test_numbers_are_read_the_way_instruments_write_them(text, expected):
+    assert to_number(text) == expected
+
+
+def test_plate_size_is_guessed_from_shape():
+    assert guess_plate_size(8, 12) == 96
+    assert guess_plate_size(16, 24) == 384
+    assert guess_plate_size(32, 48) == 1536
+    assert guess_plate_size(40, 60) is None
+
+
+# ---------------------------------------------------------------- reading
+
+def test_reads_a_grid_buried_under_machine_settings(examples):
+    plate = ap.read_plate(examples / "grid_with_preamble.csv")
+    assert len(plate.data) == 96
+    assert plate.layout == "grid"
+    assert plate.plate_size == 96
+    assert plate.data["value"].notna().all()
+
+
+def test_reads_tabs_european_decimals_and_two_plates(examples):
+    plate = ap.read_plate(examples / "tabs_two_plates.txt")
+    assert len(plate.plates) == 2
+    assert len(plate.data) == 192
+    assert plate.data["value"].min() > 0
+
+
+def test_reads_the_long_form(examples):
+    plate = ap.read_plate(examples / "long_format.csv")
+    assert plate.layout == "list"
+    assert len(plate.data) == 96
+    assert set(plate.data["well"]) >= {"A1", "H12"}
+
+
+def test_reads_excel(examples):
+    plate = ap.read_plate(examples / "plate.xlsx")
+    assert len(plate.data) == 96
+
+
+def test_every_shape_gives_the_same_numbers(examples):
+    grid = ap.read_plate(examples / "grid_with_preamble.csv").data.set_index("well")["value"]
+    long = ap.read_plate(examples / "long_format.csv").data.set_index("well")["value"]
+    excel = ap.read_plate(examples / "plate.xlsx").data.set_index("well")["value"]
+    pd.testing.assert_series_equal(grid.sort_index(), long.sort_index(),
+                                   check_names=False)
+    pd.testing.assert_series_equal(grid.sort_index(), excel.sort_index(),
+                                   check_names=False)
+
+
+def test_a_file_with_no_plate_data_says_so_usefully(tmp_path):
+    path = tmp_path / "shopping.csv"
+    path.write_text("milk,2\nbread,1\n", encoding="utf-8")
+    with pytest.raises(PlateReadError) as error:
+        ap.read_plate(path)
+    assert "grid" in str(error.value) and "well column" in str(error.value)
+
+
+def test_a_missing_file_says_so(tmp_path):
+    with pytest.raises(PlateReadError):
+        ap.read_plate(tmp_path / "nope.csv")
+
+
+def test_unreadable_wells_are_counted_not_dropped(tmp_path):
+    path = tmp_path / "gaps.csv"
+    lines = [",".join([""] + [str(c) for c in range(1, 13)])]
+    for row in range(8):
+        cells = ["OVRFLW" if row == 0 else str(1000 + row)] * 12
+        lines.append(",".join([index_to_row_label(row)] + cells))
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+    plate = ap.read_plate(path)
+    assert len(plate.data) == 96
+    assert plate.data["value"].isna().sum() == 12
+    assert any("no readable number" in note for note in plate.notes)
+
+
+# ---------------------------------------------------------------- layouts
+
+@pytest.mark.parametrize("name", ["layout_grid.csv", "layout_table.csv"])
+def test_both_kinds_of_plate_map_read_the_same(examples, name):
+    layout = ap.read_layout(examples / name)
+    assert len(layout) == 96
+    assert {"well", "condition", "dose", "role"} <= set(layout.columns)
+    assert set(layout["role"]) == {"sample", "negative", "positive"}
+    assert layout.loc[layout["well"] == "A1", "role"].iloc[0] == "negative"
+
+
+def test_controls_are_recognised_from_how_people_name_them():
+    from anyplate.layout import classify_role
+    for word in ("DMSO", "dmso", "Vehicle", "untreated", "NEG", "control"):
+        assert classify_role(word) == "negative"
+    for word in ("Staurosporine", "positive", "max kill", "lysis"):
+        assert classify_role(word) in {"positive", "sample"}
+    assert classify_role("Doxorubicin") == "sample"
+
+
+def test_layout_attaches_to_readings(examples):
+    plate = ap.read_plate(examples / "grid_with_preamble.csv")
+    wells = ap.apply_layout(plate.data, ap.read_layout(examples / "layout_table.csv"))
+    assert wells["condition"].notna().all()
+    assert (wells["role"] == "negative").sum() == 8
+
+
+# ---------------------------------------------------------------- checks
+
+def test_z_prime_matches_the_textbook():
+    rng = np.random.default_rng(1)
+    far_apart = ap.z_prime(rng.normal(100, 1, 40), rng.normal(10, 1, 40))
+    overlapping = ap.z_prime(rng.normal(50, 20, 40), rng.normal(52, 20, 40))
+    assert far_apart > 0.8
+    assert overlapping < 0
+
+
+def test_a_bad_plate_fails_and_a_good_one_passes(examples):
+    plate = ap.read_plate(examples / "grid_with_preamble.csv")
+    wells = ap.apply_layout(plate.data, ap.read_layout(examples / "layout_table.csv"))
+    report = ap.check_all(wells)[0]
+    checks = {check.name: check for check in report.checks}
+    assert checks["Z'-factor"].verdict == "pass"
+    assert checks["Wells read"].verdict == "pass"
+
+    # Controls that sit on top of each other: the plate tells you nothing.
+    rng = np.random.default_rng(0)
+    ruined = wells.copy()
+    controls = ruined["role"] != "sample"
+    ruined.loc[controls, "value"] = rng.normal(20000, 4000, int(controls.sum()))
+    assert ap.check_all(ruined)[0].verdict == "fail"
+
+
+def test_the_planted_bad_well_is_found_and_tight_replicates_are_not(examples):
+    plate = ap.read_plate(examples / "grid_with_preamble.csv")
+    wells = ap.apply_layout(plate.data, ap.read_layout(examples / "layout_table.csv"))
+    flagged = ap.find_outliers(wells)
+    assert "D5" in set(flagged["well"])
+    assert len(flagged) <= 3, "tight replicates should not be flagged as outliers"
+
+
+def test_edge_effects_are_noticed(examples):
+    plate = ap.read_plate(examples / "grid_with_preamble.csv")
+    wells = ap.apply_layout(plate.data, ap.read_layout(examples / "layout_table.csv"))
+    edge = [c for c in ap.check_all(wells)[0].checks if c.name == "Edge effect"]
+    assert edge and edge[0].verdict == "warn" and edge[0].value < 0
+
+
+# ---------------------------------------------------------------- the maths
+
+def test_the_fit_finds_the_ic50_the_data_was_built_from():
+    """The real test: clean data in, the right answer out."""
+    wells = _demo_wells(seed=3, edge_effect=False, bad_well=False)
+    wells["plate"] = "Plate 1"
+    wells = ap.normalise(wells)
+    fits = ap.fit_dose_response(wells).set_index("condition")
+
+    for drug, true_ic50 in DRUGS.items():
+        found = fits.loc[drug, "ic50"]
+        assert 0.6 * true_ic50 < found < 1.6 * true_ic50, (
+            f"{drug}: fitted {found:.2f}, built from {true_ic50}")
+        assert fits.loc[drug, "r_squared"] > 0.95
+
+
+def test_normalising_puts_the_controls_at_0_and_100():
+    wells = _demo_wells(seed=5, edge_effect=False, bad_well=False)
+    wells["plate"] = "Plate 1"
+    wells = ap.normalise(wells)
+    assert abs(wells.loc[wells["role"] == "negative", "normalised"].mean() - 100) < 2
+    assert abs(wells.loc[wells["role"] == "positive", "normalised"].mean() - 0) < 2
+
+
+def test_dropping_the_bad_well_rescues_the_curve(examples):
+    plate = ap.read_plate(examples / "grid_with_preamble.csv")
+    wells = ap.normalise(ap.apply_layout(
+        plate.data, ap.read_layout(examples / "layout_table.csv")))
+    with_bad = ap.fit_dose_response(wells).set_index("condition")
+    without = ap.fit_dose_response(wells, exclude_outliers=True).set_index("condition")
+    assert without.loc["Doxorubicin", "r_squared"] > with_bad.loc["Doxorubicin", "r_squared"]
+
+
+def test_too_few_doses_is_reported_not_guessed():
+    wells = pd.DataFrame({
+        "plate": "Plate 1", "well": ["A1", "A2", "A3"], "row": 0, "col": [1, 2, 3],
+        "condition": "X", "dose": [1.0, 2.0, 4.0], "role": "sample",
+        "normalised": [100.0, 60.0, 10.0]})
+    fits = ap.fit_dose_response(wells)
+    assert "at least 4" in fits.iloc[0]["note"]
+    assert np.isnan(fits.iloc[0]["ic50"])
+
+
+def test_fitting_without_a_plate_map_explains_why_not(examples):
+    plate = ap.read_plate(examples / "grid_with_preamble.csv")
+    with pytest.raises(ValueError) as error:
+        ap.fit_dose_response(plate.data)
+    assert "plate map" in str(error.value)
+
+
+# ---------------------------------------------------------------- the whole thing
+
+def test_the_command_line_runs_start_to_finish(tmp_path, examples):
+    from anyplate.cli import main
+
+    out = tmp_path / "results"
+    code = main(["analyse", str(examples / "grid_with_preamble.csv"),
+                 "--layout", str(examples / "layout_table.csv"),
+                 "--out", str(out)])
+    assert code == 0
+    for name in ("report.html", "wells.csv", "quality_checks.csv", "dose_response.csv"):
+        assert (out / name).exists(), name
+
+    report = (out / "report.html").read_text(encoding="utf-8")
+    assert "Quality checks" in report
+    assert "data:image/png;base64," in report, "pictures should be inside the file"
+    assert "No data was sent anywhere" in report
+
+
+def test_the_demo_runs(tmp_path):
+    from anyplate.cli import main
+    assert main(["demo", "--out", str(tmp_path / "demo")]) == 0
+    assert (tmp_path / "demo" / "results" / "report.html").exists()
+
+
+def test_reading_a_file_needs_no_network(monkeypatch, examples):
+    """If anything tried to open a socket, this test would fail."""
+    import socket
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("anyplate tried to use the network")
+
+    monkeypatch.setattr(socket, "socket", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+
+    plate = ap.read_plate(examples / "grid_with_preamble.csv")
+    wells = ap.normalise(ap.apply_layout(
+        plate.data, ap.read_layout(examples / "layout_table.csv")))
+    ap.check_all(wells)
+    ap.fit_dose_response(wells)
