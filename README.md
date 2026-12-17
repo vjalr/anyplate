@@ -55,8 +55,12 @@ anyplate analyse raw_from_the_machine.csv --layout my_plate_map.csv --out result
    instead of reporting a pass.
 4. **Fits dose-response curves.** IC50 with a confidence interval, Hill slope
    and R², using the same four-parameter logistic as GraphPad Prism and the R
-   `drc` package, so you can check the answer against either. A curve that never
-   levelled off is flagged rather than reported as a confident IC50.
+   `drc` package, so you can check the answer against either. Where a curve
+   never levelled off, the bottom cannot be measured; anyplate refits assuming
+   the drug reaches full kill, reports that IC50, and says so in the result
+   along with the unconstrained number. It does this only for curves that
+   failed -- the same assumption applied to a curve that settled drags its
+   IC50 down by a fifth while R² barely moves, so the data cannot warn you.
 5. **Writes one report.** A single HTML file with the pictures inside it, plus
    tidy CSVs. It records every setting used, so the analysis can be repeated
    six months later.

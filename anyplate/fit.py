@@ -37,6 +37,7 @@ class CurveFit:
     ic50_high: float | None
     r_squared: float
     note: str = ""
+    bottom_assumed: bool = False
 
     @property
     def ok(self) -> bool:
@@ -127,10 +128,13 @@ def _fit_one(doses: np.ndarray, responses: np.ndarray,
     # the data asked it to; the fit ran out of room. That usually means the
     # curve never flattened out, and the IC50 that comes with it can be far
     # from the truth while still looking reasonable.
+    # "At its limit" has to be judged against how far the parameter was free
+    # to roam, not against its own size. A bottom of -49.99 against a floor of
+    # -50 has plainly run out of room, and an exact-equality test misses it.
     names = ("bottom", "top", "IC50", "Hill slope")
     railed = [name for name, value, low, high in zip(names, parameters, lower, upper)
-              if abs(value - low) <= 1e-6 * max(1.0, abs(low))
-              or abs(value - high) <= 1e-6 * max(1.0, abs(high))]
+              if (high - low) > 0
+              and min(value - low, high - value) <= 1e-3 * (high - low)]
 
     bottom, top, ic50, hill = (float(value) for value in parameters)
     predicted = four_parameter_logistic(doses, *parameters)
@@ -144,8 +148,51 @@ def _fit_one(doses: np.ndarray, responses: np.ndarray,
         if np.isfinite(error):
             low, high = max(ic50 - 1.96 * error, 0.0), ic50 + 1.96 * error
 
+    # When the bottom rails, the data never reached the floor, so the bottom is
+    # not measurable from this experiment. One assumption rescues it: that a
+    # high enough dose kills everything, which is what 0 already means on this
+    # scale. Pinning the bottom there and refitting gives a usable IC50 -- but
+    # only where the fit failed in the first place. Applied to a curve that did
+    # settle it drags the IC50 down by a fifth while R2 barely moves, so the
+    # data cannot warn you. Hence: a rescue, never a default.
+    bottom_assumed = False
+    free_ic50 = ic50
+    if "bottom" in railed:
+        def pinned(dose, top_, ic50_, hill_):
+            return four_parameter_logistic(dose, 0.0, top_, ic50_, hill_)
+
+        try:
+            rescue, rescue_covariance = curve_fit(
+                pinned, doses, responses,
+                p0=[top_guess, ic50_guess, 1.0],
+                bounds=([0, doses.min() * 1e-3, 0.1],
+                        [upper[1], doses.max() * 1e3, 10]), maxfev=40000)
+        except (RuntimeError, ValueError):
+            pass
+        else:
+            rescued = pinned(doses, *rescue)
+            rescue_r2 = (1 - float(np.sum((responses - rescued) ** 2)) / total
+                         if total > 0 else np.nan)
+            # Only accept it if the pinned curve still describes the points.
+            if np.isfinite(rescue_r2) and rescue_r2 >= r_squared - 0.05:
+                bottom_assumed = True
+                bottom, top, ic50, hill = 0.0, *(float(v) for v in rescue)
+                r_squared = rescue_r2
+                low = high = None
+                if np.all(np.isfinite(rescue_covariance)):
+                    error = float(np.sqrt(np.diag(rescue_covariance))[1])
+                    if np.isfinite(error):
+                        low = max(ic50 - 1.96 * error, 0.0)
+                        high = ic50 + 1.96 * error
+
     notes = []
-    if railed:
+    if bottom_assumed:
+        notes.append(
+            f"The curve never levelled off, so the bottom could not be measured. "
+            f"This IC50 assumes the drug reaches full kill. Without that "
+            f"assumption the fit gives {free_ic50:.3g}, which is unreliable. "
+            f"Test higher doses to measure it instead of assuming it.")
+    elif railed:
         notes.append(
             f"The fit hit its limit for {', '.join(railed)}, which means the curve "
             "never settled. Most often the response had not levelled off at the "
@@ -162,7 +209,7 @@ def _fit_one(doses: np.ndarray, responses: np.ndarray,
     note = " ".join(notes)
 
     return CurveFit(condition, plate, int(len(doses)), bottom, top, ic50, hill,
-                    low, high, float(r_squared), note)
+                    low, high, float(r_squared), note, bottom_assumed)
 
 
 def fit_dose_response(data: pd.DataFrame, response: str = "normalised",

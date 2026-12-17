@@ -342,3 +342,54 @@ def test_a_railed_fit_is_flagged():
     fits = ap.fit_dose_response(pd.DataFrame(rows))
     assert len(fits) == 1
     assert "hit its limit" in fits.iloc[0]["note"]
+
+
+def _dose_series(ic50, noise, seed, top=110.0, hill=1.0, reps=5, doses=None):
+    """Replicate wells drawn from a known curve, as a plate map would supply them.
+
+    The default is a three-fold series from 100, which is what real screens
+    use and what makes this interesting: against an IC50 of 40 only the top
+    two doses say anything, so the bottom of the curve is never observed.
+    """
+    rng = np.random.default_rng(seed)
+    if doses is None:
+        doses = 100.0 / 3.0 ** np.arange(20)
+    doses = np.repeat(np.asarray(doses, float), reps)
+    responses = top / (1 + (doses / ic50) ** hill) + rng.normal(0, noise, doses.size)
+    return pd.DataFrame({
+        "plate": "P", "well": [f"A{i+1}" for i in range(doses.size)],
+        "row": 0, "col": np.arange(doses.size), "readout": "lum", "role": "sample",
+        "condition": "drug", "dose": doses, "normalised": responses})
+
+
+def test_a_curve_that_never_reaches_the_bottom_is_rescued():
+    """The real failure from the 384-well test, in miniature.
+
+    A three-fold series from 100 against an IC50 of 40 never reaches the
+    floor, so the bottom rails and the free fit lands near 100 - two and a
+    half times the truth. Assuming full kill recovers it.
+    """
+    fit = ap.fit_dose_response(_dose_series(ic50=40.0, noise=9.0, seed=7)).iloc[0]
+
+    assert bool(fit["bottom_assumed"])
+    assert fit["bottom"] == 0.0
+    assert 30 < fit["ic50"] < 50, f"should land near 40, got {fit['ic50']}"
+    assert "assumes the drug reaches full kill" in fit["note"]
+    # Both numbers stay visible: the assumption is never silent.
+    assert "the fit gives" in fit["note"]
+
+
+def test_a_curve_that_does_reach_the_bottom_is_left_alone():
+    """The guard that matters.
+
+    Pinning the bottom on a curve that settled on its own moves the IC50 by
+    about a fifth while R2 barely changes, so nothing warns you. It must not
+    happen to a fit that did not need it.
+    """
+    doses = np.geomspace(0.001, 1000, 24)
+    fit = ap.fit_dose_response(
+        _dose_series(ic50=1.0, noise=1.0, seed=3, doses=doses, reps=2)).iloc[0]
+
+    assert not bool(fit["bottom_assumed"])
+    assert "full kill" not in fit["note"]
+    assert 0.8 < fit["ic50"] < 1.25, f"should land near 1, got {fit['ic50']}"
