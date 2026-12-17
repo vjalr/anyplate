@@ -23,6 +23,15 @@ running on your own machine, and it stops when you close the terminal window.
 If you prefer the terminal, `anyplate analyse` does the same thing, and
 `anyplate demo` runs a worked example with no files of your own.
 
+**If your shell says `command not found: anyplate`** the package installed
+fine; pip just put the command in a folder your shell does not look in. Use
+the module instead, which always works:
+
+```bash
+python3 -m pip install --upgrade "git+https://github.com/vjalr/anyplate"
+python3 -m anyplate app
+```
+
 <p align="center">
   <img src="docs/dose_response.png" width="640" alt="Dose-response curves fitted from a 96-well plate">
 </p>
