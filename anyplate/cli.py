@@ -163,6 +163,13 @@ def command_demo(args) -> int:
     return code
 
 
+def command_app(args: argparse.Namespace) -> int:
+    """Open the drag-and-drop window."""
+    from .web import serve
+    serve(port=args.port, open_browser=not args.no_browser)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="anyplate",
@@ -185,6 +192,14 @@ def main(argv: list[str] | None = None) -> int:
     analyse.add_argument("--no-fit", action="store_true", help="checks only, no curves")
     analyse.add_argument("-v", "--verbose", action="store_true", help="show every check")
     analyse.set_defaults(run=command_analyse)
+
+    app = commands.add_parser(
+        "app", help="open a window and drag your files onto it")
+    app.add_argument("--port", type=int, default=8765,
+                     help="which port to use, if 8765 is busy")
+    app.add_argument("--no-browser", action="store_true",
+                     help="start it but do not open the browser")
+    app.set_defaults(run=command_app)
 
     demo = commands.add_parser("demo", help="try it with example files")
     demo.add_argument("--out", default="anyplate_demo", help="where to write the demo")

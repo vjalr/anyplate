@@ -20,6 +20,7 @@ Z_PRIME_GOOD = 0.5
 Z_PRIME_USABLE = 0.0
 CONTROL_CV_WARN = 20.0          # per cent
 EDGE_EFFECT_WARN = 10.0         # per cent difference between edge and inside
+GRADIENT_WARN = 10.0            # per cent drift from one side of the plate to the other
 
 
 @dataclass
@@ -76,6 +77,64 @@ def z_prime(negative: np.ndarray, positive: np.ndarray) -> float:
     return float(1 - spread / separation)
 
 
+def plate_gradient(data: pd.DataFrame) -> tuple[float, float]:
+    """How much the readings drift across the plate, top-to-bottom and left-to-right.
+
+    Wells legitimately differ because they hold different doses, so comparing
+    raw positions would just measure the experiment. Instead each well is
+    compared with its own replicates, and only what is left over -- the part
+    position explains -- is measured. Returns the percentage change across the
+    full height and the full width.
+    """
+    # Without a plate map there is nothing to compare a well against except
+    # the rest of the plate, and then a dose series looks exactly like drift.
+    # Say so rather than raise a false alarm.
+    keys = [key for key in ("plate", "condition", "dose", "role") if key in data.columns]
+    if not any(key in data.columns for key in ("condition", "dose", "role")):
+        return float("nan"), float("nan")
+
+    rows, cols, residuals, groups = [], [], [], []
+    for name, group in data.groupby(keys, dropna=False):
+        values = group["value"].to_numpy(dtype=float)
+        usable = ~np.isnan(values)
+        if usable.sum() < 2:
+            continue
+        middle = np.median(values[usable])
+        if middle == 0:
+            continue
+        rows.extend(group["row"].to_numpy()[usable])
+        cols.extend(group["col"].to_numpy()[usable])
+        residuals.extend((values[usable] - middle) / abs(middle) * 100)
+        groups.extend([str(name)] * int(usable.sum()))
+
+    if len(residuals) < 12:
+        return float("nan"), float("nan")
+
+    rows = np.asarray(rows, float)
+    cols = np.asarray(cols, float)
+    residuals = np.asarray(residuals, float)
+    groups = np.asarray(groups)
+
+    def drift(positions):
+        # Only directions the replicates actually span can be judged. On a
+        # plate where every repeat of a condition sits in the same column,
+        # column drift is indistinguishable from the dose series itself, and
+        # saying "no drift" there would be a false reassurance.
+        span = positions.max() - positions.min()
+        if span == 0 or np.std(positions) == 0:
+            return float("nan")
+        spread_within = [np.ptp(positions[groups == g]) for g in np.unique(groups)]
+        # Replicates must reach across a fair part of the plate in this
+        # direction. Two control columns at one edge cannot tell you what is
+        # happening at the other, and reporting "no drift" from them would be
+        # worse than admitting the question is open.
+        if not spread_within or max(spread_within) < span / 3:
+            return float("nan")
+        return float(np.polyfit(positions, residuals, 1)[0] * span)
+
+    return drift(rows), drift(cols)
+
+
 def _edge_wells(data: pd.DataFrame) -> pd.Series:
     rows, cols = data["row"], data["col"]
     return ((rows == rows.min()) | (rows == rows.max())
@@ -96,7 +155,11 @@ def check_plate(data: pd.DataFrame, plate: str) -> PlateReport:
         f"{readable} of {len(values)} wells had a number" +
         ("." if missing == 0 else f"; {missing} did not.")))
 
-    roles = plate_data.get("role", pd.Series(["sample"] * len(plate_data)))
+    # The fallback must carry this plate's own index. A plain range index
+    # lines up with the first plate and with nothing after it, which used to
+    # break every file holding more than one plate.
+    roles = (plate_data["role"] if "role" in plate_data.columns
+             else pd.Series("sample", index=plate_data.index))
     negative = plate_data.loc[roles == "negative", "value"].to_numpy(dtype=float)
     positive = plate_data.loc[roles == "positive", "value"].to_numpy(dtype=float)
 
@@ -146,6 +209,34 @@ def check_plate(data: pd.DataFrame, plate: str) -> PlateReport:
                                     f"than inner wells ({busiest} wells)." +
                                     ("" if verdict == "pass"
                                      else " Often evaporation; consider filling the outer wells with buffer.")))
+
+    down, across = plate_gradient(plate_data)
+    for label, drift, extent in (("top to bottom", down, "down"),
+                                 ("left to right", across, "across")):
+        if np.isnan(drift):
+            if not any(key in plate_data.columns for key in ("condition", "dose", "role")):
+                checks.append(Check(
+                    f"Drift {label}", "warn", None,
+                    "Could not be checked without a plate map: with nothing saying "
+                    "what each well held, a dose series cannot be told apart from "
+                    "drift across the plate."))
+                continue
+            checks.append(Check(
+                f"Drift {label}", "warn", None,
+                f"Could not be checked: every repeat of a condition sits in the same "
+                f"{'column' if extent == 'across' else 'row'}, so drift {label} cannot "
+                "be told apart from the doses themselves. Spreading replicates over "
+                "both directions would make it visible."))
+            continue
+        verdict = "pass" if abs(drift) <= GRADIENT_WARN else "warn"
+        direction = "rise" if drift > 0 else "fall"
+        checks.append(Check(
+            f"Drift {label}", verdict, round(drift, 1),
+            f"Readings {direction} by {abs(drift):.1f}% {label} across the plate"
+            + ("." if verdict == "pass"
+               else ". A drift this size is usually uneven warming, evaporation or "
+                    "the dispensing order, and it biases whichever conditions sit "
+                    "at that end of the plate.")))
 
     outliers = find_outliers(plate_data)
     if len(outliers):

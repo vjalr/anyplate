@@ -12,8 +12,16 @@ instrument produced and it works out the shape for itself.
 
 ```bash
 pip install git+https://github.com/vjalr/anyplate
-anyplate demo
+anyplate app
 ```
+
+That opens a page in your browser. Drag the file the instrument gave you onto
+it, drag your plate map next to it, press Analyse. No command line beyond that
+one line, and nothing leaves your computer: the page is served by the program
+running on your own machine, and it stops when you close the terminal window.
+
+If you prefer the terminal, `anyplate analyse` does the same thing, and
+`anyplate demo` runs a worked example with no files of your own.
 
 <p align="center">
   <img src="docs/dose_response.png" width="640" alt="Dose-response curves fitted from a 96-well plate">
@@ -22,6 +30,7 @@ anyplate demo
 ## What it does
 
 ```bash
+anyplate app                                  # drag files onto a page, or
 anyplate analyse raw_from_the_machine.csv --layout my_plate_map.csv --out results/
 ```
 
@@ -30,11 +39,15 @@ anyplate analyse raw_from_the_machine.csv --layout my_plate_map.csv --out result
 2. **Attaches your plate map.** Written as a grid of labels, or as a table with
    a `well` column (a liquid handler transfer list works as it is). Control wells are
    recognised from the words people actually use: DMSO, vehicle, untreated.
-3. **Checks the plate.** Z'-factor, control spread, edge effects, outlier wells,
-   each with a plain-English verdict rather than a number you have to interpret.
+3. **Checks the plate.** Z'-factor, control spread, edge effects, drift across
+   the plate, outlier wells, each with a plain-English verdict rather than a
+   number you have to interpret. Where a check cannot be made honestly -- drift
+   cannot be told apart from your dose series on some layouts -- it says so
+   instead of reporting a pass.
 4. **Fits dose-response curves.** IC50 with a confidence interval, Hill slope
    and R², using the same four-parameter logistic as GraphPad Prism and the R
-   `drc` package, so you can check the answer against either.
+   `drc` package, so you can check the answer against either. A curve that never
+   levelled off is flagged rather than reported as a confident IC50.
 5. **Writes one report.** A single HTML file with the pictures inside it, plus
    tidy CSVs. It records every setting used, so the analysis can be repeated
    six months later.

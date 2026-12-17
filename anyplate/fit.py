@@ -112,16 +112,25 @@ def _fit_one(doses: np.ndarray, responses: np.ndarray,
     nearest = int(np.argmin(np.abs(responses - middle)))
     ic50_guess = float(doses[nearest]) or float(np.median(doses))
 
+    lower = [-50, 0, doses.min() * 1e-3, 0.1]
+    upper = [120, 300, doses.max() * 1e3, 10]
     try:
         parameters, covariance = curve_fit(
             four_parameter_logistic, doses, responses,
             p0=[bottom_guess, top_guess, ic50_guess, 1.0],
-            bounds=([-50, 0, doses.min() * 1e-3, 0.1],
-                    [120, 300, doses.max() * 1e3, 10]),
-            maxfev=20000)
+            bounds=(lower, upper), maxfev=20000)
     except (RuntimeError, ValueError) as error:
         blank.note = f"The curve would not fit ({type(error).__name__})."
         return blank
+
+    # A parameter that stops exactly at its limit did not settle there because
+    # the data asked it to; the fit ran out of room. That usually means the
+    # curve never flattened out, and the IC50 that comes with it can be far
+    # from the truth while still looking reasonable.
+    names = ("bottom", "top", "IC50", "Hill slope")
+    railed = [name for name, value, low, high in zip(names, parameters, lower, upper)
+              if abs(value - low) <= 1e-6 * max(1.0, abs(low))
+              or abs(value - high) <= 1e-6 * max(1.0, abs(high))]
 
     bottom, top, ic50, hill = (float(value) for value in parameters)
     predicted = four_parameter_logistic(doses, *parameters)
@@ -136,6 +145,11 @@ def _fit_one(doses: np.ndarray, responses: np.ndarray,
             low, high = max(ic50 - 1.96 * error, 0.0), ic50 + 1.96 * error
 
     notes = []
+    if railed:
+        notes.append(
+            f"The fit hit its limit for {', '.join(railed)}, which means the curve "
+            "never settled. Most often the response had not levelled off at the "
+            "doses tested. Treat this IC50 as unreliable until you test further.")
     if ic50 > doses.max():
         notes.append("The IC50 is above the highest dose tested, so it is an "
                      "extrapolation. Test higher doses to measure it.")

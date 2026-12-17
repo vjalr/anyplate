@@ -273,3 +273,72 @@ def test_reading_a_file_needs_no_network(monkeypatch, examples):
         plate.data, ap.read_layout(examples / "layout_table.csv")))
     ap.check_all(wells)
     ap.fit_dose_response(wells)
+
+
+def test_several_plates_without_a_layout():
+    """Every plate after the first used to raise instead of being checked.
+
+    A file holding two plates and no plate map is the plainest thing an
+    instrument produces, so this has to work before anything clever does.
+    """
+    rng = np.random.default_rng(7)
+    rows = []
+    for plate in ("Plate 1", "Plate 2"):
+        for row in range(8):
+            for col in range(1, 13):
+                rows.append({"plate": plate, "well": f"{chr(65 + row)}{col}",
+                             "row": row, "col": col, "readout": "lum",
+                             "value": float(rng.normal(20000, 1500))})
+    data = pd.DataFrame(rows)
+    assert "role" not in data.columns
+
+    reports = ap.check_all(data)
+    assert [report.plate for report in reports] == ["Plate 1", "Plate 2"]
+    for report in reports:
+        assert any(check.name == "Wells read" for check in report.checks)
+        # Drift cannot be judged with no plate map, and must not be guessed at.
+        drift = [check for check in report.checks if check.name.startswith("Drift")]
+        assert drift and all(check.value is None for check in drift)
+
+
+def test_a_gradient_across_the_plate_is_caught():
+    """A plate that dries towards one corner passes every edge-based check.
+
+    The wells are laid out as a real dose series: each condition repeated
+    down the rows, doses across the columns, so the only thing left for the
+    drift check to find is the gradient itself.
+    """
+    rng = np.random.default_rng(11)
+    rows = []
+    for row in range(8):
+        for col in range(1, 13):
+            dryness = row / 8
+            value = 20000 * (1 - 0.30 * dryness) + rng.normal(0, 300)
+            rows.append({"plate": "P", "well": f"{chr(65 + row)}{col}",
+                         "row": row, "col": col, "readout": "lum",
+                         "condition": f"drug{col}", "dose": float(col),
+                         "role": "sample", "value": float(value)})
+    report = ap.check_all(pd.DataFrame(rows))[0]
+
+    down = next(c for c in report.checks if c.name == "Drift top to bottom")
+    assert down.verdict == "warn"
+    assert down.value < -15
+
+    flat = next(c for c in report.checks if c.name == "Edge effect")
+    assert flat.verdict == "pass", "the point of the test: edges alone miss this"
+
+
+def test_a_railed_fit_is_flagged():
+    """A curve that never levelled off must not report a confident IC50."""
+    doses = np.array([0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0])
+    rows = []
+    for replicate in range(3):
+        for dose in doses:
+            # Still falling at the top dose: the bottom cannot be determined.
+            rows.append({"plate": "P", "well": f"A{len(rows) + 1}", "row": 0,
+                         "col": len(rows) + 1, "readout": "lum", "role": "sample",
+                         "condition": "never settles", "dose": float(dose),
+                         "normalised": float(100 - 14 * np.log10(dose / 0.01))})
+    fits = ap.fit_dose_response(pd.DataFrame(rows))
+    assert len(fits) == 1
+    assert "hit its limit" in fits.iloc[0]["note"]
