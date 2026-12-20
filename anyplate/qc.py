@@ -146,14 +146,31 @@ def check_plate(data: pd.DataFrame, plate: str) -> PlateReport:
     plate_data = data[data["plate"] == plate]
     checks: list[Check] = []
 
-    values = plate_data["value"].to_numpy(dtype=float)
+    # Only wells the plate map accounts for are expected to hold a reading.
+    # Half a plate left deliberately empty is not a failure, and calling it
+    # one teaches people to ignore the verdict.
+    expected = plate_data
+    scope = "wells"
+    if "condition" in plate_data.columns:
+        # Role is not the test: a well with nothing in it still comes back
+        # labelled "sample". Only a condition means the plate map named it.
+        in_map = plate_data["condition"].notna()
+        if in_map.any() and not in_map.all():
+            expected = plate_data[in_map]
+            scope = "wells the plate map uses"
+
+    values = expected["value"].to_numpy(dtype=float)
     readable = int(np.sum(~np.isnan(values)))
     missing = len(values) - readable
+    unused = len(plate_data) - len(expected)
     checks.append(Check(
-        "Wells read", "pass" if missing == 0 else ("warn" if missing <= 0.05 * len(values) else "fail"),
+        "Wells read",
+        "pass" if missing == 0 else ("warn" if missing <= 0.05 * max(len(values), 1) else "fail"),
         float(readable),
-        f"{readable} of {len(values)} wells had a number" +
-        ("." if missing == 0 else f"; {missing} did not.")))
+        f"{readable} of {len(values)} {scope} had a number"
+        + ("." if missing == 0 else f"; {missing} did not.")
+        + (f" {unused} further well(s) are not in the plate map and were not"
+           " expected to." if unused else "")))
 
     # The fallback must carry this plate's own index. A plain range index
     # lines up with the first plate and with nothing after it, which used to
@@ -290,5 +307,21 @@ def find_outliers(data: pd.DataFrame, threshold: float = 3.5,
 
 
 def check_all(data: pd.DataFrame) -> list[PlateReport]:
-    """Run the checks on every plate in the table."""
+    """Run the checks on every plate in the table.
+
+    A plate can carry more than one readout, and they do not share a scale: a
+    survival signal in the tens of thousands and a fluorescent death signal
+    in the hundreds are different measurements of the same wells. Pooled,
+    every control looks wildly variable and the Z'-factor collapses -- a
+    failing verdict that is an artefact of the pooling, not the plate. So
+    each readout is checked on its own.
+    """
+    if "readout" in data.columns and data["readout"].nunique() > 1:
+        reports = []
+        for (plate, readout), group in data.groupby(["plate", "readout"],
+                                                    dropna=False):
+            report = check_plate(group, str(plate))
+            report.plate = f"{plate} / {readout}"
+            reports.append(report)
+        return reports
     return [check_plate(data, plate) for plate in data["plate"].unique()]

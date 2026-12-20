@@ -798,3 +798,83 @@ def test_vehicle_wells_need_no_transfer_and_are_not_an_error(tmp_path):
         "Plate,Well,Compound,Final,Assay volume\nD1,A1,vehicle,0 uM,25 ul"))
     plan = tp.plan_transfers(source, design)
     assert plan.problems == []
+
+
+def test_a_good_fit_carries_no_warning():
+    """The guard against crying wolf.
+
+    A warning on every curve is the same as no warning at all. This fit is
+    clean -- eight well-spread doses straddling the IC50, almost no noise --
+    so anyplate must say nothing about it.
+    """
+    fit = ap.fit_dose_response(
+        _dose_series(ic50=1.0, noise=0.5, seed=11,
+                     doses=np.geomspace(0.01, 100, 8), reps=3)).iloc[0]
+
+    assert 0.85 < fit["ic50"] < 1.2, f"should recover 1, got {fit['ic50']}"
+    assert fit["r_squared"] > 0.98
+    assert fit["note"] == "", f"a clean fit should be silent, got: {fit['note']}"
+    assert not bool(fit["bottom_assumed"])
+
+
+def test_the_ic50_limit_is_judged_on_a_log_scale():
+    """An IC50 of 1 uM is not 'at its limit' because the ceiling is 10 mM.
+
+    The bounds on an IC50 are set by multiplying and dividing the dose range,
+    so they can span nine orders of magnitude. Measuring distance to them as
+    a fraction of that span flagged every real curve.
+    """
+    for top_dose in (10.0, 100.0, 1000.0):
+        doses = np.geomspace(top_dose / 1000, top_dose, 8)
+        fit = ap.fit_dose_response(
+            _dose_series(ic50=top_dose / 10, noise=0.5, seed=3,
+                         doses=doses, reps=3)).iloc[0]
+        assert "hit its limit" not in fit["note"], (
+            f"top dose {top_dose}: a mid-range IC50 was called railed -- {fit['note']}")
+
+
+def test_wells_outside_the_plate_map_are_not_counted_as_failures():
+    """Half a plate left empty on purpose is not a plate that failed.
+
+    Calling it one teaches people to ignore the verdict, which costs more
+    than the check is worth.
+    """
+    rows = []
+    for row in range(8):
+        for col in range(1, 13):
+            used = col <= 4
+            rows.append({
+                "plate": "P", "well": f"{chr(65+row)}{col}", "row": row,
+                "col": col, "readout": "lum",
+                "value": float(20000 - col * 300) if used else float("nan"),
+                "condition": "Compound A" if used else None,
+                "dose": float(col) if used else float("nan"),
+                "role": "sample"})
+    report = ap.check_all(pd.DataFrame(rows))[0]
+    wells_read = next(c for c in report.checks if c.name == "Wells read")
+
+    assert wells_read.verdict == "pass", wells_read.message
+    assert "plate map" in wells_read.message
+
+
+def test_each_readout_is_checked_on_its_own_scale():
+    """Two readouts pooled make every control look wild and Z' collapse."""
+    rows = []
+    for readout, (untreated, killed) in (("survival", (20000.0, 1500.0)),
+                                         ("death", (300.0, 9000.0))):
+        for row in range(8):
+            for col in (1, 12):
+                rows.append({
+                    "plate": "P", "well": f"{chr(65+row)}{col}", "row": row,
+                    "col": col, "readout": readout,
+                    "value": untreated if col == 1 else killed,
+                    "role": "negative" if col == 1 else "positive",
+                    "condition": "DMSO" if col == 1 else "Killed"})
+    reports = ap.check_all(pd.DataFrame(rows))
+
+    assert len(reports) == 2, "each readout needs its own report"
+    assert {r.plate for r in reports} == {"P / survival", "P / death"}
+    for report in reports:
+        spread = [c for c in report.checks if "spread" in c.name]
+        assert spread and all(c.verdict == "pass" for c in spread), (
+            f"{report.plate}: identical controls were called variable")

@@ -38,6 +38,7 @@ class CurveFit:
     r_squared: float
     note: str = ""
     bottom_assumed: bool = False
+    readout: str = ""
 
     @property
     def ok(self) -> bool:
@@ -64,30 +65,63 @@ def normalise(data: pd.DataFrame, low: str = "positive",
 
     roles = data["role"] if "role" in data.columns else pd.Series("sample", index=data.index)
 
-    for plate, group in data.groupby("plate"):
+    # Each readout is normalised on its own, because a plate can carry more
+    # than one and they do not share a scale.
+    keys = ["plate", "readout"] if "readout" in data.columns else ["plate"]
+    directions: dict[str, str] = {}
+
+    for key, group in data.groupby(keys, dropna=False):
+        plate = key[0] if isinstance(key, tuple) else key
+        readout = (key[1] if isinstance(key, tuple) and len(key) > 1 else "value")
+        where = f"{plate}" + (f" / {readout}" if readout != "value" else "")
+
         plate_roles = roles.loc[group.index]
-        top_values = group.loc[plate_roles == high, "value"].to_numpy(dtype=float)
-        floor_values = group.loc[plate_roles == low, "value"].to_numpy(dtype=float)
+        untreated = group.loc[plate_roles == high, "value"].to_numpy(dtype=float)
+        affected = group.loc[plate_roles == low, "value"].to_numpy(dtype=float)
 
-        top_mean = np.nanmean(top_values) if len(top_values) else np.nan
-        if np.isnan(top_mean):
-            top_mean = np.nanmax(group["value"].to_numpy(dtype=float))
-            notes.append(f"{plate}: no {high} control, used the highest reading instead.")
+        untreated_mean = np.nanmean(untreated) if len(untreated) else np.nan
+        affected_mean = np.nanmean(affected) if len(affected) else np.nan
 
-        if len(floor_values):
-            floor_mean = np.nanmean(floor_values)
+        # Which way does this readout run? On a viability readout the
+        # untreated wells read highest. On a readout that measures death the
+        # untreated wells read lowest. Both controls present, this is not a
+        # judgement call -- it is simply which one is bigger.
+        inverted = (np.isfinite(untreated_mean) and np.isfinite(affected_mean)
+                    and affected_mean > untreated_mean)
+        if inverted:
+            directions[str(readout)] = "rises with effect"
+            notes.append(
+                f"{where}: the affected control reads higher than the untreated "
+                "one, so this readout measures effect rather than survival. It "
+                "has been turned around so 100 is untreated, which puts it on "
+                "the same scale as the other readings.")
         else:
-            floor_mean = 0.0
-            notes.append(f"{plate}: no {low} control, used zero as the floor.")
+            directions[str(readout)] = "falls with effect"
+
+        top_mean, floor_mean = untreated_mean, affected_mean
+        if np.isnan(top_mean):
+            top_mean = (np.nanmin if inverted else np.nanmax)(
+                group["value"].to_numpy(dtype=float))
+            notes.append(f"{where}: no {high} control, used the most extreme "
+                         "reading instead.")
+        if np.isnan(floor_mean):
+            floor_mean = 0.0 if not inverted else np.nanmax(
+                group["value"].to_numpy(dtype=float))
+            notes.append(f"{where}: no {low} control, used the plate's own range "
+                         "as the floor.")
 
         span = top_mean - floor_mean
         if not np.isfinite(span) or span == 0:
-            notes.append(f"{plate}: controls are identical, cannot normalise.")
+            notes.append(f"{where}: controls are identical, cannot normalise.")
             continue
         data.loc[group.index, "normalised"] = (
             (group["value"].to_numpy(dtype=float) - floor_mean) / span * 100.0)
 
+    # 100 means untreated on every readout, so "effect" is the same quantity
+    # whichever way the instrument happened to measure it.
+    data["effect_percent"] = 100.0 - data["normalised"]
     data.attrs["normalisation_notes"] = notes
+    data.attrs["readout_directions"] = directions
     return data
 
 
@@ -128,13 +162,27 @@ def _fit_one(doses: np.ndarray, responses: np.ndarray,
     # the data asked it to; the fit ran out of room. That usually means the
     # curve never flattened out, and the IC50 that comes with it can be far
     # from the truth while still looking reasonable.
-    # "At its limit" has to be judged against how far the parameter was free
-    # to roam, not against its own size. A bottom of -49.99 against a floor of
-    # -50 has plainly run out of room, and an exact-equality test misses it.
+    # "At its limit" has to be judged on the scale the parameter lives on.
+    # Bottom and top move along a line, so a fraction of the range is the
+    # right measure there. IC50 and the Hill slope are bounded by multiplying
+    # and dividing -- the IC50's range can cover nine orders of magnitude --
+    # and on those a fraction of the range is meaningless: it would call a
+    # perfectly good IC50 of 1 uM "railed" because the ceiling happens to sit
+    # at 10 mM. Those are judged in log space instead.
     names = ("bottom", "top", "IC50", "Hill slope")
-    railed = [name for name, value, low, high in zip(names, parameters, lower, upper)
-              if (high - low) > 0
-              and min(value - low, high - value) <= 1e-3 * (high - low)]
+    railed = []
+    for name, value, low, high in zip(names, parameters, lower, upper):
+        if not (high > low):
+            continue
+        if low > 0 and high / low >= 100:                 # a multiplicative range
+            if value <= 0:
+                railed.append(name)
+                continue
+            position, floor, ceiling = (np.log10(value), np.log10(low), np.log10(high))
+        else:
+            position, floor, ceiling = value, low, high
+        if min(position - floor, ceiling - position) <= 1e-3 * (ceiling - floor):
+            railed.append(name)
 
     bottom, top, ic50, hill = (float(value) for value in parameters)
     predicted = four_parameter_logistic(doses, *parameters)
@@ -243,15 +291,24 @@ def fit_dose_response(data: pd.DataFrame, response: str = "normalised",
         flagged = find_outliers(data)
         if len(flagged):
             samples = samples.drop(index=flagged.index, errors="ignore")
-    keys = ["condition", "plate"] if per_plate else ["condition"]
+    keys = ["condition"]
+    if "readout" in samples.columns and samples["readout"].nunique() > 1:
+        keys.append("readout")
+    if per_plate:
+        keys.append("plate")
 
     fits = []
     for key, group in samples.groupby(keys, dropna=True):
-        condition = key[0] if isinstance(key, tuple) else key
-        plate = key[1] if isinstance(key, tuple) and len(key) > 1 else "all plates"
-        fits.append(_fit_one(group["dose"].to_numpy(dtype=float),
-                             group[response].to_numpy(dtype=float),
-                             str(condition), str(plate)))
+        parts = key if isinstance(key, tuple) else (key,)
+        values = dict(zip(keys, parts))
+        condition = values.get("condition", "")
+        plate = values.get("plate", "all plates")
+        fit = _fit_one(group["dose"].to_numpy(dtype=float),
+                       group[response].to_numpy(dtype=float),
+                       str(condition), str(plate))
+        if "readout" in values:
+            fit.readout = str(values["readout"])
+        fits.append(fit)
 
     if not fits:
         return pd.DataFrame(columns=[field for field in CurveFit.__dataclass_fields__])
@@ -267,3 +324,72 @@ def curve_points(fit_row: pd.Series, doses: np.ndarray, n: int = 200):
     y = four_parameter_logistic(x, fit_row["bottom"], fit_row["top"],
                                 fit_row["ic50"], fit_row["hill"])
     return x, y
+
+
+def compare_readouts(data: pd.DataFrame, death_readout: str | None = None,
+                     clear_margin: float = 0.7,
+                     quiet_margin: float = 0.3) -> pd.DataFrame:
+    """Ask whether a compound killed the cells or only stopped them.
+
+    One readout on its own cannot answer this. A luminescent survival signal
+    falling by eighty per cent looks identical whether the cells died or
+    simply stopped dividing -- and those mean very different things for a
+    drug. Running a second readout that goes up when cells die separates
+    them, which is the reason to run two in the first place.
+
+    The comparison is deliberately crude: how much of the loss of survival is
+    matched by a rise in the death signal, at the strongest dose tested. It
+    is an indication to follow up, not a result to publish on its own.
+    """
+    if "readout" not in data.columns or data["readout"].nunique() < 2:
+        return pd.DataFrame()
+
+    directions = data.attrs.get("readout_directions", {})
+    if death_readout is None:
+        rising = [name for name, way in directions.items() if way == "rises with effect"]
+        if len(rising) != 1:
+            return pd.DataFrame()
+        death_readout = rising[0]
+
+    others = [name for name in data["readout"].unique() if name != death_readout]
+    if not others:
+        return pd.DataFrame()
+    survival_readout = others[0]
+
+    samples = data[data.get("role", "sample") == "sample"]
+    rows = []
+    for condition, group in samples.groupby("condition", dropna=True):
+        doses = group["dose"].to_numpy(dtype=float)
+        if not len(doses) or not np.isfinite(doses).any():
+            continue
+        top = np.nanmax(doses)
+        at_top = group[group["dose"] == top]
+
+        survival = at_top[at_top["readout"] == survival_readout]["effect_percent"]
+        death = at_top[at_top["readout"] == death_readout]["effect_percent"]
+        if not len(survival) or not len(death):
+            continue
+        lost = float(np.nanmean(survival))
+        died = float(np.nanmean(death))
+
+        if lost < 20:
+            verdict = "little effect at the highest dose"
+        else:
+            share = died / lost if lost else np.nan
+            if share >= clear_margin:
+                verdict = "consistent with cells dying"
+            elif share <= quiet_margin:
+                verdict = ("survival falls with little matching cell death: "
+                           "may be stopping growth rather than killing")
+            else:
+                verdict = "mixed: some cell death, less than the loss of survival"
+
+        rows.append({
+            "condition": condition,
+            "top_dose": top,
+            f"{survival_readout}_effect_percent": round(lost, 1),
+            f"{death_readout}_effect_percent": round(died, 1),
+            "death_share": round(died / lost, 2) if lost else np.nan,
+            "reading": verdict,
+        })
+    return pd.DataFrame(rows)

@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import __version__
-from .fit import fit_dose_response, normalise
+from .fit import compare_readouts, fit_dose_response, normalise
 from .layout import apply_layout, read_layout
 from .qc import check_all
 from .read import PlateReadError, read_plate
@@ -60,9 +60,35 @@ def command_analyse(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    plate = read_plate(args.file, plate_size=args.plate_size)
+    files = args.file if isinstance(args.file, list) else [args.file]
+    names = [n.strip() for n in args.names.split(",")] if args.names else []
+    if names and len(names) != len(files):
+        _say(f"  {len(names)} name(s) given for {len(files)} file(s); using the "
+             "file names instead.")
+        names = []
+
+    pieces, plate = [], None
+    for index, path in enumerate(files):
+        one = read_plate(path, plate_size=args.plate_size)
+        plate = plate or one
+        part = one.data.copy()
+        if len(files) > 1:
+            part["readout"] = names[index] if names else Path(path).stem
+        pieces.append(part)
+        if len(files) > 1:
+            _say(f"{TICK} {Path(path).name}: {len(part)} wells "
+                 f"as '{part['readout'].iloc[0]}'")
     _describe(plate)
-    wells = plate.data
+    wells = pd.concat(pieces, ignore_index=True) if len(pieces) > 1 else pieces[0]
+
+    if len(files) > 1:
+        shared = wells.groupby("readout")["well"].apply(set)
+        common = set.intersection(*shared) if len(shared) > 1 else set()
+        if not common:
+            _say("  ! The readouts share no wells. Check they are the same plate.")
+        elif any(len(wells_for) != len(common) for wells_for in shared):
+            _say(f"  ! The readouts do not cover the same wells; {len(common)} "
+                 "well(s) are in all of them.")
 
     if args.layout:
         layout = read_layout(args.layout)
@@ -102,7 +128,7 @@ def command_analyse(args) -> int:
 
     settings = {
         "anyplate version": __version__,
-        "data file": str(Path(args.file).resolve()),
+        "data file": ", ".join(Path(f).name for f in files),
         "file read as": plate.layout,
         "plate map": str(Path(args.layout).resolve()) if args.layout else "none",
         "plate size": plate.plate_size or "not recognised",
@@ -117,7 +143,18 @@ def command_analyse(args) -> int:
         out / "quality_checks.csv", index=False)
     if fits is not None and len(fits):
         fits.to_csv(out / "dose_response.csv", index=False)
-    report_path = write_report(out / "report.html", wells=wells, source=args.file,
+
+    comparison = pd.DataFrame()
+    if fits is not None and "readout" in wells.columns and wells["readout"].nunique() > 1:
+        comparison = compare_readouts(wells)
+        if len(comparison):
+            comparison.to_csv(out / "survival_vs_death.csv", index=False)
+            _say()
+            _say(f"{TICK} Comparing the readouts:")
+            for _, row in comparison.iterrows():
+                _say(f"    {row['condition']}: {row['reading']}")
+    report_path = write_report(out / "report.html",
+                               wells=wells, source=", ".join(Path(f).name for f in files),
                                checks=checks, fits=fits, settings=settings)
 
     _say()
@@ -153,7 +190,7 @@ def command_demo(args) -> int:
         file=str(examples / "grid_with_preamble.csv"),
         layout=str(examples / "layout_table.csv"),
         out=str(folder / "results"), plate_size=None, no_fit=False,
-        exclude_outliers=args.exclude_outliers, verbose=args.verbose)
+        exclude_outliers=args.exclude_outliers, verbose=args.verbose, names=None)
     code = command_analyse(arguments)
 
     _say()
@@ -255,7 +292,12 @@ def main(argv: list[str] | None = None) -> int:
     read.set_defaults(run=command_read)
 
     analyse = commands.add_parser("analyse", help="the whole analysis, into a report")
-    analyse.add_argument("file", help="whatever the instrument exported")
+    analyse.add_argument("file", nargs="+",
+                         help="whatever the instrument exported. Give more than "
+                              "one file to analyse several readouts together")
+    analyse.add_argument("--names", default=None,
+                         help="names for the readouts, comma separated, in the "
+                              "order the files were given")
     analyse.add_argument("--layout", help="plate map: what was in each well")
     analyse.add_argument("--out", default="anyplate_results", help="where to write results")
     analyse.add_argument("--plate-size", type=int, default=None,

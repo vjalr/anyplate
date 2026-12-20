@@ -55,14 +55,20 @@ suite; nothing in it is a plan.
   stay meaningful
 - Transfer lists for acoustic dispensers, with droplet rounding worked out
   before you run the plate
+- Two readouts in one analysis: anyplate works out which direction each one
+  runs from the controls, and compares them to say whether a compound killed
+  the cells or only stopped them growing
 - A self-contained HTML report and tidy CSV output
 - A browser page for people who do not use a terminal
 
 **Being built next**
 
-- Support for two readouts in one analysis (viability and toxicity together)
-- Combination matrices with synergy scoring
 - Choosing which compounds appear on a shared dose-response plot
+- Combination matrices with synergy scoring
+
+**Recently added**
+
+- Two readouts in one analysis, told apart automatically
 
 **Not there, and not pretended otherwise**
 
