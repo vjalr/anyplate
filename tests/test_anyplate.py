@@ -7,6 +7,9 @@ wrong about.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -393,3 +396,88 @@ def test_a_curve_that_does_reach_the_bottom_is_left_alone():
     assert not bool(fit["bottom_assumed"])
     assert "full kill" not in fit["note"]
     assert 0.8 < fit["ic50"] < 1.25, f"should land near 1, got {fit['ic50']}"
+
+
+# --------------------------------------------------------------- awkward files
+#
+# Real instrument exports are not clean. These files reproduce the ways they
+# are usually broken: footers, encodings, separators and stray cells. Every
+# one holds the same 96-well plate, with value = 1000*column + 10*row + noise,
+# so a wrong parse shows up as a wrong number rather than as a crash.
+# tests/awkward/make_awkward.py regenerates them.
+
+AWKWARD = Path(__file__).parent / "awkward"
+AWKWARD_TRUTH = json.loads((AWKWARD / "truth.json").read_text())
+
+# Wells the instrument wrote as OVRFLW, #SAT! and the like. These are still
+# wells: they belong in the table with no number, because a well that silently
+# disappears is a well nobody knows to go back and re-read.
+AWKWARD_UNREADABLE = {
+    "overflow_markers.csv": {"C5", "D7", "E2", "F9", "G3", "H11"},
+}
+# Wells that are not in the file at all, because the row was cut short.
+AWKWARD_ABSENT = {
+    "ragged_tabs.txt": {f"{r}{c}" for r in "GH" for c in (10, 11, 12)},
+}
+# Files that hold the plate twice over.
+AWKWARD_TWICE = {"two_wavelengths.txt", "kinetic_cycles.csv"}
+
+
+@pytest.mark.parametrize("name", sorted(
+    p.name for p in (Path(__file__).parent / "awkward").iterdir()
+    if p.suffix in {".csv", ".txt", ".xlsx"}))
+def test_an_awkward_export_still_reads_correctly(name):
+    """Each file must give back the plate that went into it."""
+    plate = ap.read_plate(AWKWARD / name)
+    unreadable = AWKWARD_UNREADABLE.get(name, set())
+    absent = AWKWARD_ABSENT.get(name, set())
+    wanted = set(AWKWARD_TRUTH) - unreadable - absent
+
+    first_copy = {}
+    for _, row in plate.data.iterrows():
+        first_copy.setdefault(row["well"], row["value"])
+
+    for well in sorted(wanted):
+        assert well in first_copy, f"{name}: well {well} was not read"
+        value = first_copy[well]
+        assert value == value, f"{name}: well {well} came back empty"
+        assert abs(float(value) - AWKWARD_TRUTH[well]) < 0.05, (
+            f"{name}: well {well} read as {value}, should be {AWKWARD_TRUTH[well]}")
+
+    # An unreadable well keeps its row; a well missing from the file does not.
+    expected = (len(AWKWARD_TRUTH) - len(absent)) * (2 if name in AWKWARD_TWICE else 1)
+    assert len(plate.data) == expected, f"{name}: {len(plate.data)} rows, wanted {expected}"
+
+    for well in sorted(unreadable):
+        assert well in first_copy, f"{name}: {well} overflowed and was dropped entirely"
+        assert first_copy[well] != first_copy[well], (
+            f"{name}: {well} overflowed but came back with a number")
+
+
+def test_utf16_is_not_mistaken_for_broken_data():
+    """A UTF-16 export used to fail as "no plate data found".
+
+    That error sends you looking at the plate layout when the real problem is
+    the encoding, so it is worth a test of its own.
+    """
+    plate = ap.read_plate(AWKWARD / "utf16_bom.csv")
+    assert len(plate.data) == 96
+    assert plate.data["value"].notna().all()
+
+
+def test_blank_rows_inside_a_plate_do_not_truncate_it():
+    """Stopping at the first blank row returned a quarter of the plate.
+
+    Silently. Which is worse than raising, because the numbers that come back
+    look perfectly reasonable.
+    """
+    plate = ap.read_plate(AWKWARD / "blank_rows_inside.csv")
+    assert len(plate.data) == 96
+    assert set(plate.data["row"]) == set(range(8))
+
+
+def test_two_separate_plates_are_not_merged_by_the_gap_rule():
+    """The guard on the blank-row fix: a real plate break must still break."""
+    plate = ap.read_plate(Path(__file__).parent.parent / "examples" / "tabs_two_plates.txt")
+    assert plate.data["plate"].nunique() == 2
+    assert len(plate.data) == 192

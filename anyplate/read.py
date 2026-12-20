@@ -107,6 +107,42 @@ def guess_plate_size(n_rows: int, n_cols: int) -> int | None:
 
 # ---------------------------------------------------------------- loading
 
+def _decode(raw: bytes) -> str:
+    """Turn a file's bytes into text, whatever the instrument wrote it in.
+
+    Plate readers on Windows often save UTF-16, sometimes with a byte order
+    mark and sometimes without. Read as UTF-8 it becomes unusable, and the
+    failure looks like "no plate data found" rather than like an encoding
+    problem, which sends you hunting in the wrong place.
+    """
+    for mark, encoding in ((b"\xff\xfe\x00\x00", "utf-32"),
+                           (b"\x00\x00\xfe\xff", "utf-32"),
+                           (b"\xff\xfe", "utf-16"),
+                           (b"\xfe\xff", "utf-16"),
+                           (b"\xef\xbb\xbf", "utf-8-sig")):
+        if raw.startswith(mark):
+            try:
+                return raw.decode(encoding)
+            except UnicodeDecodeError:
+                break
+
+    # No mark. Interleaved zero bytes mean a 16-bit encoding all the same.
+    head = raw[:4000]
+    if head.count(b"\x00") > len(head) // 4:
+        for encoding in ("utf-16-le", "utf-16-be"):
+            try:
+                return raw.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+
+    for encoding in ("utf-8", "cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def _sheet_rows(path: Path) -> list[list[list]]:
     """Load a file as one or more sheets of raw cells, keeping everything."""
     suffix = path.suffix.lower()
@@ -116,7 +152,7 @@ def _sheet_rows(path: Path) -> list[list[list]]:
         return [frame.where(frame.notna(), None).values.tolist()
                 for frame in sheets.values()]
 
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    text = _decode(path.read_bytes())
     sample = "\n".join(text.splitlines()[:50])
     try:
         delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
@@ -149,6 +185,14 @@ def _looks_like_column_header(cells: list) -> int:
     return len(numbers)
 
 
+MAX_GAP_ROWS = 3        # blank lines an export may put between plate rows
+
+
+def _is_blank(row: list) -> bool:
+    """True when a row carries nothing but empty cells."""
+    return all(cell is None or str(cell).strip() == "" for cell in row)
+
+
 def _find_grids(rows: list[list]) -> list[dict]:
     """Find every block that looks like a plate grid."""
     grids, line = [], 0
@@ -167,6 +211,22 @@ def _find_grids(rows: list[list]) -> list[dict]:
         while probe < len(rows):
             first = rows[probe][0] if rows[probe] else None
             index = row_label_to_index(str(first)) if first is not None else None
+
+            # Exports often space the plate out with blank lines every few
+            # rows. Stopping at the first one silently returns a quarter of
+            # the plate, which is worse than failing. Step over the gap, but
+            # only when a real unseen row label is waiting on the far side.
+            if index is None and _is_blank(rows[probe]):
+                ahead = probe + 1
+                while (ahead < len(rows) and ahead - probe <= MAX_GAP_ROWS
+                       and _is_blank(rows[ahead])):
+                    ahead += 1
+                nxt = rows[ahead][0] if ahead < len(rows) and rows[ahead] else None
+                nxt_index = row_label_to_index(str(nxt)) if nxt is not None else None
+                if nxt_index is not None and nxt_index not in labels:
+                    probe = ahead
+                    continue
+
             if index is None or index in labels:
                 break
             values = [to_number(cell) for cell in rows[probe][offset:offset + width]]
