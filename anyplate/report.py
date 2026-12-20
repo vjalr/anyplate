@@ -9,6 +9,7 @@ months later when someone asks how you got that number.
 from __future__ import annotations
 
 import base64
+import json
 import datetime as dt
 import html
 import io
@@ -29,6 +30,7 @@ MUTED = "#7A736A"
 PAPER = "#FBF9F5"
 LINE = "#E3DDD3"
 SERIES = ["#8A4F33", "#4E6B5F", "#5F574D", "#A8743F", "#3F5C6B", "#7C5C7E"]
+ACCENT = "#8A4F33"
 VERDICT_COLOUR = {"pass": "#4E6B5F", "warn": "#B07C2A", "fail": "#A8453A"}
 
 
@@ -147,8 +149,12 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
             pictures.append(("Normalised", _as_png(
                 plate_heatmap(wells, plate, "normalised"))))
 
+    plot_html = ""
     if fits is not None and len(fits) and "dose" in wells.columns:
-        pictures.append(("Dose-response", _as_png(dose_response_plot(wells, fits))))
+        label = ("Response (% of untreated)" if "normalised" in wells.columns
+                 else "Reading")
+        plot_html = interactive_dose_response(
+            dose_response_series(wells, fits), label)
 
     check_rows = pd.concat([report.as_table() for report in checks]) if checks else pd.DataFrame()
     worst = "pass"
@@ -168,7 +174,7 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
         shown = fits.rename(columns={
             "n_points": "points", "ic50": "IC50", "ic50_low": "IC50 low",
             "ic50_high": "IC50 high", "hill": "Hill slope", "r_squared": "R2"})
-        fit_html = f"<h2>Dose-response</h2>{_table(shown)}"
+        fit_html = f"<h2>Dose-response</h2>{plot_html}{_table(shown)}"
 
     settings_rows = pd.DataFrame(
         [{"setting": key, "value": str(value)} for key, value in settings.items()])
@@ -195,6 +201,26 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
  figure{{margin:20px 0}} img{{max-width:100%;border:1px solid {LINE};border-radius:8px}}
  footer{{margin-top:48px;color:{MUTED};font-size:13px;border-top:1px solid {LINE};padding-top:16px}}
  code{{background:#EFEAE1;padding:1px 5px;border-radius:4px;font-size:13px}}
+ .plotbox{{border:1px solid {LINE};border-radius:10px;padding:14px 16px 10px;margin:20px 0;
+      background:#fff}}
+ .plothead{{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:6px}}
+ .plothead .hint{{color:{MUTED};font-size:12.5px}}
+ .plotbtns{{margin-left:auto;display:flex;gap:6px}}
+ .plotbtns button{{border:1px solid {LINE};background:{PAPER};color:{INK};
+      border-radius:6px;padding:4px 10px;font:500 12px/1 inherit;cursor:pointer}}
+ .plotbtns button:hover{{border-color:{ACCENT}}}
+ #ap-plot{{width:100%;height:auto;display:block}}
+ #ap-legend{{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:4px 14px}}
+ #ap-legend li{{display:flex;align-items:center;gap:6px;cursor:pointer;
+      font-size:13px;padding:3px 6px;border-radius:6px;user-select:none}}
+ #ap-legend li:hover{{background:{PAPER}}}
+ #ap-legend li.off{{opacity:.38}}
+ #ap-legend li.off .swatch{{background:{MUTED}!important}}
+ #ap-legend .swatch{{width:11px;height:11px;border-radius:50%;border:0;padding:0;
+      flex:none;cursor:pointer}}
+ #ap-legend .only{{border:0;background:none;color:{MUTED};font:inherit;font-size:11px;
+      cursor:pointer;text-decoration:underline;padding:0 2px}}
+ #ap-legend .only:hover{{color:{ACCENT}}}
 </style></head><body>
 <h1>Plate analysis</h1>
 <p class="sub">{html.escape(Path(source).name)} &middot;
@@ -224,3 +250,235 @@ can be checked against either.
 
     path.write_text(document, encoding="utf-8")
     return path
+
+
+# ------------------------------------------------- the interactive plot
+
+def dose_response_series(data: pd.DataFrame, fits: pd.DataFrame,
+                         response: str = "normalised") -> list[dict]:
+    """Pull out each condition's points and fitted curve as plain numbers.
+
+    Kept separate from the drawing so the same data can go to a picture, to
+    a page you can click on, or to a file.
+    """
+    samples = data[data.get("role", "sample") == "sample"]
+    keys = ["condition"]
+    split_readouts = "readout" in samples.columns and samples["readout"].nunique() > 1
+    if split_readouts:
+        keys.append("readout")
+
+    series = []
+    for number, (key, group) in enumerate(samples.groupby(keys, dropna=True)):
+        parts = key if isinstance(key, tuple) else (key,)
+        condition = str(parts[0])
+        readout = str(parts[1]) if len(parts) > 1 else ""
+        name = f"{condition} ({readout})" if readout else condition
+
+        doses = group["dose"].to_numpy(dtype=float)
+        values = group[response].to_numpy(dtype=float)
+        usable = np.isfinite(doses) & np.isfinite(values) & (doses > 0)
+        if not usable.any():
+            continue
+        summary = (group[usable].groupby("dose")[response]
+                   .agg(["mean", "std", "count"]).reset_index())
+
+        row = fits[fits["condition"] == condition]
+        if readout and "readout" in fits.columns:
+            row = row[row["readout"] == readout]
+        curve = {"x": [], "y": []}
+        ic50 = None
+        if len(row) and np.isfinite(row.iloc[0].get("ic50", np.nan)):
+            x, y = curve_points(row.iloc[0], doses[usable])
+            curve = {"x": [round(float(v), 8) for v in x],
+                     "y": [round(float(v), 3) for v in y]}
+            ic50 = float(row.iloc[0]["ic50"])
+
+        series.append({
+            "name": name,
+            "condition": condition,
+            "readout": readout,
+            "colour": SERIES[number % len(SERIES)],
+            "points": [{"dose": round(float(d), 8),
+                        "mean": round(float(m), 3),
+                        "sd": round(float(s), 3) if np.isfinite(s) else 0.0,
+                        "n": int(c)}
+                       for d, m, s, c in zip(summary["dose"], summary["mean"],
+                                             summary["std"].fillna(0),
+                                             summary["count"])],
+            "curve": curve,
+            "ic50": None if ic50 is None else round(ic50, 6),
+        })
+    return series
+
+
+def interactive_dose_response(series: list[dict], response_label: str) -> str:
+    """A dose-response plot you can click compounds in and out of.
+
+    One figure that serves every purpose: the whole screen at once, one
+    compound alone for a figure, or whatever subset makes the point -- with
+    nothing re-run and no plotting library, because the report has to open on
+    a machine with no internet.
+
+    The script below is kept as a plain template rather than an f-string.
+    JavaScript is mostly braces, and doubling every one of them to satisfy
+    Python is a reliable way to introduce a bug nobody can see.
+    """
+    if not series:
+        return ""
+
+    legend = "".join(
+        f'<li data-index="{index}"><button class="swatch" style="background:'
+        f'{item["colour"]}"></button><span class="nm">{html.escape(item["name"])}</span>'
+        f'<button class="only" title="Show only this one">only</button></li>'
+        for index, item in enumerate(series))
+
+    tokens = {
+        "__PAYLOAD__": json.dumps(series).replace("</", "<\\/"),
+        "__LEGEND__": legend,
+        "__YLABEL__": json.dumps(response_label),
+        "__INK__": INK, "__MUTED__": MUTED, "__LINE__": LINE, "__PAPER__": PAPER,
+    }
+    block = _PLOT_TEMPLATE
+    for token, value in tokens.items():
+        block = block.replace(token, value)
+    return block
+
+
+_PLOT_TEMPLATE = """
+<div class="plotbox">
+  <div class="plothead">
+    <strong>Dose-response</strong>
+    <span class="hint">Click a compound to hide it. Click &ldquo;only&rdquo; to isolate one.</span>
+    <span class="plotbtns"><button id="ap-all">Show all</button>
+    <button id="ap-none">Hide all</button></span>
+  </div>
+  <svg id="ap-plot" viewBox="0 0 760 420" role="img" aria-label="Dose-response curves"></svg>
+  <ul id="ap-legend">__LEGEND__</ul>
+</div>
+<script>
+(function(){
+const DATA = __PAYLOAD__;
+const YLABEL = __YLABEL__;
+const COL = {ink:'__INK__', muted:'__MUTED__', line:'__LINE__', paper:'__PAPER__'};
+const hidden = new Set();
+const svg = document.getElementById('ap-plot');
+const NS = 'http://www.w3.org/2000/svg';
+const L = 66, R = 18, T = 18, B = 52, W = 760, H = 420;
+
+function el(name, attrs){
+  const node = document.createElementNS(NS, name);
+  for (const key in attrs) node.setAttribute(key, attrs[key]);
+  return node;
+}
+function text(x, y, value, fill, size, anchor){
+  const node = el('text', {x:x, y:y, fill:fill, 'font-size':size, 'text-anchor':anchor||'middle'});
+  node.textContent = value;
+  return node;
+}
+
+function draw(){
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  const live = DATA.filter(function(_, i){ return !hidden.has(i); });
+
+  let xs = [], ys = [];
+  live.forEach(function(s){
+    s.points.forEach(function(p){ xs.push(p.dose); ys.push(p.mean + p.sd, p.mean - p.sd); });
+    s.curve.x.forEach(function(v){ xs.push(v); });
+    s.curve.y.forEach(function(v){ ys.push(v); });
+  });
+  if (!xs.length){
+    svg.appendChild(text(W/2, H/2, 'Nothing selected', COL.muted, 14));
+    return;
+  }
+
+  const lx = xs.filter(function(v){ return v > 0; }).map(Math.log10);
+  let x0 = Math.min.apply(null, lx), x1 = Math.max.apply(null, lx);
+  if (x1 - x0 < 0.5){ x0 -= 0.5; x1 += 0.5; }
+  let y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+  const pad = (y1 - y0) * 0.08 || 5;
+  y0 -= pad; y1 += pad;
+  const X = function(v){ return L + (Math.log10(v) - x0) / (x1 - x0) * (W - L - R); };
+  const Y = function(v){ return H - B - (v - y0) / (y1 - y0) * (H - T - B); };
+
+  for (let t = Math.ceil(x0); t <= Math.floor(x1); t++){
+    const x = X(Math.pow(10, t));
+    svg.appendChild(el('line', {x1:x, y1:T, x2:x, y2:H-B, stroke:COL.line, 'stroke-width':1}));
+    svg.appendChild(text(x, H-B+18, (t >= -3 && t <= 4) ? String(Math.pow(10, t)) : '1e'+t,
+                         COL.muted, 11));
+  }
+  const step = Math.max(10, Math.round((y1 - y0) / 5 / 10) * 10);
+  for (let v = Math.ceil(y0/step)*step; v <= y1; v += step){
+    const y = Y(v);
+    svg.appendChild(el('line', {x1:L, y1:y, x2:W-R, y2:y, stroke:COL.line, 'stroke-width':1}));
+    svg.appendChild(text(L-9, y+4, String(v), COL.muted, 11, 'end'));
+  }
+  if (y0 < 50 && y1 > 50){
+    svg.appendChild(el('line', {x1:L, y1:Y(50), x2:W-R, y2:Y(50), stroke:COL.muted,
+                                'stroke-width':1, 'stroke-dasharray':'4 4'}));
+  }
+  svg.appendChild(text((L + W - R)/2, H-10, 'Dose', COL.ink, 12));
+  const mid = (T + H - B) / 2;
+  const ylab = text(16, mid, YLABEL, COL.ink, 12);
+  ylab.setAttribute('transform', 'rotate(-90 16 ' + mid + ')');
+  svg.appendChild(ylab);
+
+  live.forEach(function(s){
+    if (s.curve.x.length > 1){
+      let d = '';
+      for (let i = 0; i < s.curve.x.length; i++){
+        d += (i ? 'L' : 'M') + X(s.curve.x[i]).toFixed(1) + ' ' + Y(s.curve.y[i]).toFixed(1) + ' ';
+      }
+      svg.appendChild(el('path', {d:d, fill:'none', stroke:s.colour, 'stroke-width':2,
+                                  'stroke-linejoin':'round', opacity:0.9}));
+    }
+    s.points.forEach(function(p){
+      if (p.sd > 0){
+        svg.appendChild(el('line', {x1:X(p.dose), y1:Y(p.mean - p.sd), x2:X(p.dose),
+                                    y2:Y(p.mean + p.sd), stroke:s.colour,
+                                    'stroke-width':1.2, opacity:0.75}));
+        [p.mean - p.sd, p.mean + p.sd].forEach(function(v){
+          svg.appendChild(el('line', {x1:X(p.dose)-3, y1:Y(v), x2:X(p.dose)+3, y2:Y(v),
+                                      stroke:s.colour, 'stroke-width':1.2, opacity:0.75}));
+        });
+      }
+      const dot = el('circle', {cx:X(p.dose), cy:Y(p.mean), r:4, fill:s.colour,
+                                stroke:COL.paper, 'stroke-width':1});
+      const tip = document.createElementNS(NS, 'title');
+      tip.textContent = s.name + '  dose ' + p.dose + '  ' + p.mean.toFixed(1)
+        + (p.sd ? ' \\u00b1 ' + p.sd.toFixed(1) : '') + '  (n=' + p.n + ')';
+      dot.appendChild(tip);
+      svg.appendChild(dot);
+    });
+  });
+}
+
+function paint(){
+  const items = document.querySelectorAll('#ap-legend li');
+  for (let i = 0; i < items.length; i++){
+    items[i].classList.toggle('off', hidden.has(+items[i].dataset.index));
+  }
+  draw();
+}
+
+document.querySelectorAll('#ap-legend li').forEach(function(li){
+  const i = +li.dataset.index;
+  li.querySelector('.only').addEventListener('click', function(e){
+    e.stopPropagation();
+    hidden.clear();
+    DATA.forEach(function(_, j){ if (j !== i) hidden.add(j); });
+    paint();
+  });
+  li.addEventListener('click', function(){
+    if (hidden.has(i)) hidden.delete(i); else hidden.add(i);
+    paint();
+  });
+});
+document.getElementById('ap-all').addEventListener('click', function(){ hidden.clear(); paint(); });
+document.getElementById('ap-none').addEventListener('click', function(){
+  DATA.forEach(function(_, j){ hidden.add(j); });
+  paint();
+});
+paint();
+})();
+</script>
+"""

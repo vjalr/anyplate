@@ -17,6 +17,7 @@ import pytest
 import anyplate as ap
 from anyplate import transfer as tp
 from anyplate import design as dz
+from anyplate import report as rp
 from anyplate.demo import DRUGS, _demo_wells, write_examples
 from anyplate.read import (PlateReadError, guess_plate_size, index_to_row_label,
                            row_label_to_index, to_number)
@@ -878,3 +879,65 @@ def test_each_readout_is_checked_on_its_own_scale():
         spread = [c for c in report.checks if "spread" in c.name]
         assert spread and all(c.verdict == "pass" for c in spread), (
             f"{report.plate}: identical controls were called variable")
+
+
+# ------------------------------------------------------- the clickable plot
+
+def _two_compound_wells():
+    rows = []
+    for compound, ic50 in (("Compound A", 1.0), ("Compound B", 10.0)):
+        for replicate in range(3):
+            for dose in np.geomspace(0.01, 100, 8):
+                rows.append({
+                    "plate": "P", "well": f"A{len(rows)+1}", "row": 0,
+                    "col": len(rows) + 1, "readout": "lum", "role": "sample",
+                    "condition": compound, "dose": float(dose),
+                    "normalised": float(100 / (1 + (dose / ic50) ** 1.0))})
+    return pd.DataFrame(rows)
+
+
+def test_the_plot_carries_one_series_per_compound_with_its_curve():
+    wells = _two_compound_wells()
+    fits = ap.fit_dose_response(wells)
+    series = rp.dose_response_series(wells, fits)
+
+    assert [s["condition"] for s in series] == ["Compound A", "Compound B"]
+    for item in series:
+        assert len(item["points"]) == 8
+        assert len(item["curve"]["x"]) > 10, "a fitted curve should be drawn"
+        assert item["ic50"] is not None
+        assert item["colour"].startswith("#")
+
+
+def test_two_readouts_become_separate_series():
+    wells = _two_compound_wells()
+    other = wells.copy()
+    other["readout"] = "death"
+    other["normalised"] = 100 - other["normalised"]
+    both = pd.concat([wells, other], ignore_index=True)
+
+    series = rp.dose_response_series(both, ap.fit_dose_response(both))
+    names = {s["name"] for s in series}
+    assert names == {"Compound A (lum)", "Compound A (death)",
+                     "Compound B (lum)", "Compound B (death)"}
+
+
+def test_the_plot_needs_nothing_from_the_internet():
+    """The report has to open on a machine with no network.
+
+    A charting library from a CDN would look fine on the laptop it was built
+    on and be a blank rectangle in the lab.
+    """
+    wells = _two_compound_wells()
+    block = rp.interactive_dose_response(
+        rp.dose_response_series(wells, ap.fit_dose_response(wells)), "Response")
+
+    assert "ap-plot" in block and "ap-legend" in block
+    for forbidden in ("src=", "cdn", "https://", "<link"):
+        assert forbidden not in block.lower(), f"the plot reaches for {forbidden}"
+    # The SVG namespace is an identifier, not a request.
+    assert block.count("http://") == block.count("http://www.w3.org/2000/svg")
+
+
+def test_an_empty_fit_table_produces_no_plot_rather_than_a_broken_one():
+    assert rp.interactive_dose_response([], "Response") == ""

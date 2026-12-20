@@ -58,17 +58,19 @@ suite; nothing in it is a plan.
 - Two readouts in one analysis: anyplate works out which direction each one
   runs from the controls, and compares them to say whether a compound killed
   the cells or only stopped them growing
+- A dose-response plot in the report you can click compounds in and out of,
+  plus a separate figure per compound for publication
 - A self-contained HTML report and tidy CSV output
 - A browser page for people who do not use a terminal
 
 **Being built next**
 
-- Choosing which compounds appear on a shared dose-response plot
 - Combination matrices with synergy scoring
 
 **Recently added**
 
 - Two readouts in one analysis, told apart automatically
+- A dose-response plot you can click compounds in and out of
 
 **Not there, and not pretended otherwise**
 

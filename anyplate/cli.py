@@ -126,6 +126,17 @@ def command_analyse(args) -> int:
         except ValueError as error:
             _say(f"  Could not fit curves: {error}")
 
+    if fits is not None and len(fits) and (args.only or args.exclude):
+        before = fits["condition"].nunique()
+        if args.only:
+            keep = {name.strip().lower() for name in args.only.split(",")}
+            fits = fits[fits["condition"].astype(str).str.lower().isin(keep)]
+        if args.exclude:
+            drop = {name.strip().lower() for name in args.exclude.split(",")}
+            fits = fits[~fits["condition"].astype(str).str.lower().isin(drop)]
+        _say(f"{TICK} Curves limited to {fits['condition'].nunique()} of "
+             f"{before} condition(s); the checks still cover the whole plate")
+
     settings = {
         "anyplate version": __version__,
         "data file": ", ".join(Path(f).name for f in files),
@@ -143,6 +154,27 @@ def command_analyse(args) -> int:
         out / "quality_checks.csv", index=False)
     if fits is not None and len(fits):
         fits.to_csv(out / "dose_response.csv", index=False)
+
+    # One picture per compound, for a figure that needs just the one.
+    if fits is not None and len(fits) and "dose" in wells.columns:
+        from .report import dose_response_plot
+        curves = out / "curves"
+        curves.mkdir(exist_ok=True)
+        import matplotlib.pyplot as plt
+        made = 0
+        for condition in sorted(fits["condition"].astype(str).unique()):
+            one_wells = wells[wells["condition"].astype(str) == condition]
+            one_fits = fits[fits["condition"].astype(str) == condition]
+            if not len(one_wells) or not len(one_fits):
+                continue
+            figure = dose_response_plot(one_wells, one_fits)
+            safe = "".join(c if (c.isalnum() or c in " _-") else "_"
+                           for c in condition).strip() or "condition"
+            figure.savefig(curves / f"{safe}.png", dpi=200, bbox_inches="tight")
+            plt.close(figure)
+            made += 1
+        if made:
+            _say(f"{TICK} {made} single-compound figure(s) in {curves}/")
 
     comparison = pd.DataFrame()
     if fits is not None and "readout" in wells.columns and wells["readout"].nunique() > 1:
@@ -190,7 +222,8 @@ def command_demo(args) -> int:
         file=str(examples / "grid_with_preamble.csv"),
         layout=str(examples / "layout_table.csv"),
         out=str(folder / "results"), plate_size=None, no_fit=False,
-        exclude_outliers=args.exclude_outliers, verbose=args.verbose, names=None)
+        exclude_outliers=args.exclude_outliers, verbose=args.verbose, names=None,
+        only=None, exclude=None)
     code = command_analyse(arguments)
 
     _say()
@@ -305,6 +338,10 @@ def main(argv: list[str] | None = None) -> int:
     analyse.add_argument("--exclude-outliers", action="store_true",
                          help="leave flagged wells out of the curve fit")
     analyse.add_argument("--no-fit", action="store_true", help="checks only, no curves")
+    analyse.add_argument("--only", default=None,
+                         help="fit and plot only these conditions, comma separated")
+    analyse.add_argument("--exclude", default=None,
+                         help="leave these conditions out of the curves")
     analyse.add_argument("-v", "--verbose", action="store_true", help="show every check")
     analyse.set_defaults(run=command_analyse)
 
