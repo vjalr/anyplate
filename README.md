@@ -36,6 +36,47 @@ python3 -m anyplate app
   <img src="docs/dose_response.png" width="640" alt="Dose-response curves fitted from a 96-well plate">
 </p>
 
+## Status: in active development
+
+anyplate is being built in the open, so it is worth being plain about where it
+has got to. Everything in the first list is finished and covered by the test
+suite; nothing in it is a plan.
+
+**Working and tested today**
+
+- Reading instrument exports: grid or long format, CSV, TSV, TXT and Excel,
+  6 to 1536 wells, multiple plates per file, awkward encodings and separators
+- Plate maps, with loose column naming and automatic control detection
+- Quality checks: Z'-factor, control spread, edge effects, plate-wide drift,
+  outlier wells
+- Four-parameter logistic dose-response fitting, with IC50, confidence
+  interval, Hill slope and R²
+- Transfer lists for acoustic dispensers, with droplet rounding worked out
+  before you run the plate
+- A self-contained HTML report and tidy CSV output
+- A browser page for people who do not use a terminal
+
+**Being built next**
+
+- A plate layout designer, so the destination design does not have to be
+  written by hand
+- Support for two readouts in one analysis (viability and toxicity together)
+- Combination matrices with synergy scoring
+- Choosing which compounds appear on a shared dose-response plot
+
+**Not there, and not pretended otherwise**
+
+- **No real instrument export has been through the parser yet.** It is tested
+  against sixteen files reproducing how exports break, but those were written
+  by us. A genuine file from an unfamiliar machine may well find something.
+- No kinetics analysis, no hit calling, no imaging data
+- No batch mode: one file per run
+- No normalisation across plates in a screen, only within a plate
+
+If you are deciding whether to use this on real work: the parts listed as
+working are tested and the report records exactly what was done. The parts
+listed as missing are missing.
+
 ## Planning the plate
 
 Before the readings exist, anyplate can turn a plate design into a transfer
