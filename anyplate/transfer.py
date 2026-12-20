@@ -367,6 +367,12 @@ def plan_transfers(source: pd.DataFrame, destination: pd.DataFrame, *,
             drawn_from.get((well["source_plate"], well["source_well"]), 0.0) + actual_nl)
 
     dose_frame = pd.DataFrame(doses)
+    if len(dose_frame):
+        # This file is read by people, so floating-point dust is noise.
+        for column, places in (("requested_uM", 6), ("delivered_uM", 6),
+                               ("error_percent", 2), ("exact_nL", 3),
+                               ("transfer_nL", 3)):
+            dose_frame[column] = dose_frame[column].round(places) + 0.0
 
     # --- doses below what one droplet can deliver, grouped by compound ---
     for compound, entries in sorted(too_small.items()):
