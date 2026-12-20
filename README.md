@@ -51,6 +51,8 @@ suite; nothing in it is a plan.
   outlier wells
 - Four-parameter logistic dose-response fitting, with IC50, confidence
   interval, Hill slope and R²
+- Plate layout design from a written plan, laid out so the quality checks
+  stay meaningful
 - Transfer lists for acoustic dispensers, with droplet rounding worked out
   before you run the plate
 - A self-contained HTML report and tidy CSV output
@@ -58,8 +60,6 @@ suite; nothing in it is a plan.
 
 **Being built next**
 
-- A plate layout designer, so the destination design does not have to be
-  written by hand
 - Support for two readouts in one analysis (viability and toxicity together)
 - Combination matrices with synergy scoring
 - Choosing which compounds appear on a shared dose-response plot
@@ -76,6 +76,55 @@ suite; nothing in it is a plan.
 If you are deciding whether to use this on real work: the parts listed as
 working are tested and the report records exactly what was done. The parts
 listed as missing are missing.
+
+## Designing the plate
+
+Write the experiment as plain text:
+
+```
+plate: 384
+assay volume: 25 ul
+replicates: 3
+keep edges empty: yes
+
+compound: Compound A
+top dose: 10 uM
+dilution: 3
+doses: 8
+
+combine: Compound A + Compound B
+doses: 4 x 4
+
+control: vehicle
+wells: 16
+```
+
+```bash
+anyplate design experiment_plan.txt --out design/ --source source_plate.csv
+```
+
+Out comes the destination design that the transfer list reads, and a plate map
+to print and keep on the bench.
+
+**It lays the plate out so the quality checks can work later.** A dose series
+drawn straight down a column puts every repeat of a condition in the same
+column. After the run, nothing can tell drift across the plate apart from the
+dose series itself -- they are the same direction. The information needed to
+rule out a systematic error was lost at design time, in a spreadsheet, weeks
+earlier. anyplate places repeats across both rows and columns on purpose, and
+tells you if it could not.
+
+With `--source` it also checks, before anything is seeded, whether a dispenser
+could deliver the doses at all:
+
+```
+! Compound A: 27 well(s) ask for less than one 2.5 nL droplet, so they would
+  receive nothing at all. From a 10 mM stock into 25 uL, the lowest reachable
+  concentration is 1 uM. To reach the bottom of this series you need an
+  intermediate dilution of about 1 in 219.
+```
+
+That is a plate saved, found while it is still a text file.
 
 ## Planning the plate
 

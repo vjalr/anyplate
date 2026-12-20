@@ -18,6 +18,8 @@ from .fit import fit_dose_response, normalise
 from .layout import apply_layout, read_layout
 from .qc import check_all
 from .read import PlateReadError, read_plate
+from .design import (build_design, check_doses_are_reachable, read_plan,
+                     write_destination_design, write_plate_map)
 from .report import write_report
 from .transfer import (plan_transfers, read_destination_design,
                         read_source_plate)
@@ -165,6 +167,42 @@ def command_demo(args) -> int:
     return code
 
 
+def command_design(args: argparse.Namespace) -> int:
+    """Turn a written plan into a plate layout."""
+    design = build_design(read_plan(args.plan))
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    if not len(design.wells):
+        for problem in design.problems:
+            print(f"  ! {problem}")
+        return 1
+
+    design_path = write_destination_design(design, out / "destination_design.csv")
+    map_path = write_plate_map(design, out / "plate_map.csv")
+    print(f"{design.used} of {design.plan.plate} wells used")
+    print(f"Design for the transfer list: {design_path}")
+    print(f"Plate map to look at:         {map_path}")
+
+    for note in design.notes:
+        print(f"  - {note}")
+    for problem in design.problems:
+        print(f"  ! {problem}")
+
+    if args.source:
+        print("\nChecking the doses can actually be dispensed:")
+        trouble = check_doses_are_reachable(design, args.source, droplet_nl=args.droplet)
+        if trouble:
+            for problem in trouble:
+                print(f"  ! {problem}")
+            return 1
+        print("  Every dose in this design is reachable with whole droplets.")
+    else:
+        print("\n  - No source plate given, so nothing was checked against what "
+              "a dispenser could actually deliver. Pass --source to check that too.")
+    return 1 if design.problems else 0
+
+
 def command_transfer(args: argparse.Namespace) -> int:
     """Turn a source plate and a destination design into a transfer list."""
     source = read_source_plate(args.source, stock_unit=args.stock_unit)
@@ -235,6 +273,16 @@ def main(argv: list[str] | None = None) -> int:
     app.add_argument("--no-browser", action="store_true",
                      help="start it but do not open the browser")
     app.set_defaults(run=command_app)
+
+    design = commands.add_parser(
+        "design", help="turn a written experiment plan into a plate layout")
+    design.add_argument("plan", help="the plan, as a text file")
+    design.add_argument("--out", default="plate_design", help="where to write it")
+    design.add_argument("--source", default=None,
+                        help="source plate, to check the doses can be dispensed")
+    design.add_argument("--droplet", type=float, default=2.5,
+                        help="droplet volume of your dispenser in nL")
+    design.set_defaults(run=command_design)
 
     transfer = commands.add_parser(
         "transfer", help="make a dispenser transfer list from a plate design")

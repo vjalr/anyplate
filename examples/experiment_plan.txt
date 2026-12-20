@@ -1,0 +1,25 @@
+plate: 384
+assay volume: 25 ul
+replicates: 3
+keep edges empty: yes
+plate name: Dest01
+
+compound: Compound A
+top dose: 10 uM
+dilution: 3
+doses: 8
+
+compound: Compound B
+top dose: 50 uM
+dilution: 2
+doses: 10
+
+combine: Compound A + Compound B
+doses: 4 x 4
+
+control: vehicle
+wells: 16
+
+control: positive
+wells: 16
+dose: 10 uM

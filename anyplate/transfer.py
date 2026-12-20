@@ -297,6 +297,7 @@ def plan_transfers(source: pd.DataFrame, destination: pd.DataFrame, *,
 
     transfers, doses, problems, notes = [], [], [], []
     too_small: dict[str, list] = {}
+    no_stock: set[str] = set()
     unknown = sorted({row["compound"] for _, row in destination.iterrows()
                       if row["compound"].lower() not in stocks})
     if unknown:
@@ -316,12 +317,14 @@ def plan_transfers(source: pd.DataFrame, destination: pd.DataFrame, *,
         assay = float(want["assay_l"])
         stock = float(well["stock_molar"])
 
-        if not (stock > 0):
-            problems.append(
-                f"{want['compound']} has no usable stock concentration on the "
-                "source plate, so its volume cannot be worked out.")
-            continue
         if requested != requested or assay != assay:
+            continue
+        if requested == 0:
+            # A vehicle or untreated well. Nothing is transferred into it on
+            # purpose, so this is not a problem to report.
+            continue
+        if not (stock > 0):
+            no_stock.add(want["compound"])
             continue
         if requested > stock:
             problems.append(
@@ -365,6 +368,12 @@ def plan_transfers(source: pd.DataFrame, destination: pd.DataFrame, *,
         })
         drawn_from[(well["source_plate"], well["source_well"])] = (
             drawn_from.get((well["source_plate"], well["source_well"]), 0.0) + actual_nl)
+
+    for compound in sorted(no_stock):
+        problems.append(
+            f"{compound} is asked for at a real concentration but has no usable "
+            "stock strength on the source plate, so no volume can be worked out "
+            "for it.")
 
     dose_frame = pd.DataFrame(doses)
     if len(dose_frame):

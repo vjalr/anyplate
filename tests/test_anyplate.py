@@ -16,6 +16,7 @@ import pytest
 
 import anyplate as ap
 from anyplate import transfer as tp
+from anyplate import design as dz
 from anyplate.demo import DRUGS, _demo_wells, write_examples
 from anyplate.read import (PlateReadError, guess_plate_size, index_to_row_label,
                            row_label_to_index, to_number)
@@ -633,3 +634,167 @@ def test_a01_and_a1_are_the_same_well(tmp_path):
         tmp_path, "source.csv",
         "Source Plate,Well,Compound,Stock\nSrc01,A01,CompoundA,10 mM"))
     assert source.iloc[0]["source_well"] == "A1"
+
+
+# --------------------------------------------------------------- plate design
+
+SIMPLE_PLAN = """
+plate: 96
+assay volume: 25 ul
+replicates: 3
+
+compound: Compound A
+top dose: 10 uM
+dilution: 3
+doses: 6
+
+control: vehicle
+wells: 6
+
+control: positive
+wells: 6
+dose: 10 uM
+"""
+
+
+def test_a_dose_series_follows_the_dilution_factor():
+    plan = dz.read_plan(SIMPLE_PLAN)
+    doses = [value for value, _ in plan.series[0].concentrations()]
+    assert doses[0] == 10.0
+    assert doses[1] == pytest.approx(10 / 3)
+    assert doses[-1] == pytest.approx(10 / 3 ** 5)
+    assert len(doses) == 6
+
+
+def test_replicates_span_rows_and_columns_so_drift_stays_measurable():
+    """The reason this module exists.
+
+    A dose series drawn down a column puts every repeat of a condition in the
+    same column. The plate then cannot be checked for drift across it,
+    because drift and the dose series are the same thing in that layout. The
+    information is lost at design time and no analysis can recover it.
+    """
+    design = dz.build_design(dz.read_plan(SIMPLE_PLAN))
+    samples = design.wells[design.wells["role"] == "sample"]
+    assert len(samples)
+
+    for label, group in samples.groupby("label"):
+        positions = [dz._well_order(w) for w in group["well"].unique()]
+        rows = {row for row, _ in positions}
+        columns = {column for _, column in positions}
+        assert len(rows) > 1, f"{label}: every repeat is in row {rows}"
+        assert len(columns) > 1, f"{label}: every repeat is in column {columns}"
+
+
+def test_every_condition_gets_the_replicates_it_asked_for():
+    design = dz.build_design(dz.read_plan(SIMPLE_PLAN))
+    samples = design.wells[design.wells["role"] == "sample"]
+    counts = samples.groupby("label")["well"].nunique()
+    assert set(counts) == {3}
+
+
+def test_controls_are_recognised_and_counted():
+    design = dz.build_design(dz.read_plan(SIMPLE_PLAN))
+    roles = design.wells.groupby("role")["well"].nunique()
+    assert roles["negative"] == 6
+    assert roles["positive"] == 6
+
+
+def test_edges_can_be_kept_empty():
+    plan = dz.read_plan(SIMPLE_PLAN + "\nkeep edges empty: yes\n")
+    design = dz.build_design(plan)
+    used = {dz._well_order(w) for w in design.wells["well"]}
+    assert all(1 < row < 8 for row, _ in used), "row A or H was used"
+    assert all(1 < column < 12 for _, column in used), "column 1 or 12 was used"
+
+
+def test_a_plan_too_big_for_the_plate_says_so_instead_of_overflowing():
+    plan = dz.read_plan("""
+plate: 96
+replicates: 8
+compound: Compound A
+top dose: 10 uM
+dilution: 2
+doses: 20
+control: vehicle
+wells: 8
+""")
+    design = dz.build_design(plan)
+    assert not len(design.wells)
+    assert any("needs" in p and "wells" in p for p in design.problems)
+
+
+def test_a_combination_makes_a_matrix_of_both_compounds():
+    plan = dz.read_plan("""
+plate: 384
+replicates: 2
+assay volume: 25 ul
+compound: Compound A
+top dose: 10 uM
+dilution: 2
+doses: 4
+compound: Compound B
+top dose: 10 uM
+dilution: 2
+doses: 4
+combine: Compound A + Compound B
+doses: 3 x 3
+control: vehicle
+wells: 8
+""")
+    design = dz.build_design(plan)
+    combos = design.wells[design.wells["label"].str.contains(r"\+", regex=True)]
+    # 3 x 3 matrix, 2 replicates, two compounds per well
+    assert combos["well"].nunique() == 18
+    assert len(combos) == 36
+
+
+def test_a_combination_without_its_series_is_refused():
+    with pytest.raises(dz.DesignError, match="no dose series"):
+        dz.build_design(dz.read_plan("""
+plate: 96
+compound: Compound A
+top dose: 10 uM
+dilution: 2
+doses: 4
+combine: Compound A + Compound Z
+doses: 2 x 2
+"""))
+
+
+def test_a_dose_without_a_unit_is_refused():
+    with pytest.raises(dz.DesignError, match="No unit"):
+        dz.read_plan("""
+plate: 96
+compound: Compound A
+top dose: 10
+dilution: 3
+doses: 4
+""")
+
+
+def test_a_design_feeds_straight_into_a_transfer_list(tmp_path):
+    """The two halves must actually join up."""
+    design = dz.build_design(dz.read_plan(SIMPLE_PLAN))
+    path = dz.write_destination_design(design, tmp_path / "design.csv")
+
+    source = tp.read_source_plate(_write(
+        tmp_path, "source.csv",
+        "Source Plate,Well,Compound,Stock,Volume\n"
+        "Src01,A1,Compound A,1 mM,60 ul\nSrc01,A2,positive,1 mM,60 ul\n"
+        "Src01,A3,vehicle,0 mM,60 ul"))
+    plan = tp.plan_transfers(source, tp.read_destination_design(path))
+    assert len(plan.transfers) > 0
+    assert set(plan.transfers["Compound"]) <= {"Compound A", "positive"}
+
+
+def test_vehicle_wells_need_no_transfer_and_are_not_an_error(tmp_path):
+    """A well that gets nothing on purpose is not a problem to report."""
+    source = tp.read_source_plate(_write(
+        tmp_path, "source.csv",
+        "Source Plate,Well,Compound,Stock\nSrc01,A1,vehicle,0 mM"))
+    design = tp.read_destination_design(_write(
+        tmp_path, "dest.csv",
+        "Plate,Well,Compound,Final,Assay volume\nD1,A1,vehicle,0 uM,25 ul"))
+    plan = tp.plan_transfers(source, design)
+    assert plan.problems == []
