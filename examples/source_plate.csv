@@ -1,0 +1,5 @@
+Source Plate,Well,Compound,Stock,Volume
+Src01,A1,Compound A,10 mM,60 ul
+Src01,A2,Compound B,10 mM,60 ul
+Src01,A3,Compound C,1 mM,60 ul
+Src01,P24,DMSO,0 mM,60 ul

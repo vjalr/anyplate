@@ -19,6 +19,8 @@ from .layout import apply_layout, read_layout
 from .qc import check_all
 from .read import PlateReadError, read_plate
 from .report import write_report
+from .transfer import (plan_transfers, read_destination_design,
+                        read_source_plate)
 
 TICK, CROSS = "✓", "✗"
 
@@ -163,6 +165,39 @@ def command_demo(args) -> int:
     return code
 
 
+def command_transfer(args: argparse.Namespace) -> int:
+    """Turn a source plate and a destination design into a transfer list."""
+    source = read_source_plate(args.source, stock_unit=args.stock_unit)
+    destination = read_destination_design(
+        args.destination, dose_unit=args.dose_unit, assay_volume=args.assay_volume)
+    plan = plan_transfers(source, destination,
+                          droplet_nl=args.droplet,
+                          dead_volume_ul=args.dead_volume,
+                          vehicle_compound=args.vehicle,
+                          backfill=args.backfill)
+
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    plan.transfers.drop(columns=["Compound"], errors="ignore").to_csv(out, index=False)
+    doses_path = out.with_name(out.stem + "_delivered.csv")
+    plan.doses.to_csv(doses_path, index=False)
+
+    print(f"{len(plan.transfers)} transfer(s) written to {out}")
+    print(f"What each well will actually receive: {doses_path}")
+    for key, value in plan.settings.items():
+        print(f"  {key}: {value}")
+
+    if plan.problems:
+        print("\nRead these before you run the plate:")
+        for problem in plan.problems:
+            print(f"  ! {problem}")
+    for note in plan.notes:
+        print(f"  - {note}")
+    if not plan.problems:
+        print("\nEvery requested concentration is reachable with whole droplets.")
+    return 1 if plan.problems else 0
+
+
 def command_app(args: argparse.Namespace) -> int:
     """Open the drag-and-drop window."""
     from .web import serve
@@ -200,6 +235,30 @@ def main(argv: list[str] | None = None) -> int:
     app.add_argument("--no-browser", action="store_true",
                      help="start it but do not open the browser")
     app.set_defaults(run=command_app)
+
+    transfer = commands.add_parser(
+        "transfer", help="make a dispenser transfer list from a plate design")
+    transfer.add_argument("--source", required=True,
+                          help="source plate: what is in each well and how strong")
+    transfer.add_argument("--destination", required=True,
+                          help="destination design: what each well should contain")
+    transfer.add_argument("--out", default="transfer_list.csv",
+                          help="where to write the list")
+    transfer.add_argument("--droplet", type=float, default=2.5,
+                          help="droplet volume of your dispenser in nL (default 2.5)")
+    transfer.add_argument("--dead-volume", type=float, default=15.0,
+                          help="unusable volume left in each source well, in uL")
+    transfer.add_argument("--assay-volume", default="",
+                          help="volume in each destination well, e.g. '25 ul'")
+    transfer.add_argument("--stock-unit", default="",
+                          help="unit for source concentrations if not in the file")
+    transfer.add_argument("--dose-unit", default="",
+                          help="unit for destination concentrations if not in the file")
+    transfer.add_argument("--vehicle", default=None,
+                          help="compound to use for backfill, e.g. DMSO")
+    transfer.add_argument("--backfill", action="store_true",
+                          help="add vehicle so every well carries the same solvent")
+    transfer.set_defaults(run=command_transfer)
 
     demo = commands.add_parser("demo", help="try it with example files")
     demo.add_argument("--out", default="anyplate_demo", help="where to write the demo")

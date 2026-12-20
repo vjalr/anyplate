@@ -36,6 +36,40 @@ python3 -m anyplate app
   <img src="docs/dose_response.png" width="640" alt="Dose-response curves fitted from a 96-well plate">
 </p>
 
+## Planning the plate
+
+Before the readings exist, anyplate can turn a plate design into a transfer
+list for an acoustic dispenser:
+
+```bash
+anyplate transfer --source source_plate.csv --destination destination_design.csv \
+                  --out transfer_list.csv
+```
+
+The source plate says what is in each well and how strong. The destination
+design says what each well should end up containing -- a combination is just
+two rows sharing a destination well. Out comes the list of transfers, and a
+second file saying what each well will **actually** receive.
+
+That second file is the point. These dispensers move liquid in fixed droplets,
+2.5 nL on the common machines, so they cannot deliver an arbitrary volume.
+Write the list by hand in a spreadsheet and it will happily say 0.75 nL; the
+machine rounds that to one droplet and the well gets a third more compound
+than the protocol records. Nothing warns you.
+
+anyplate works out the rounding before you run anything and tells you:
+
+- which requested concentrations no whole number of droplets can reach, and
+  what the well will get instead
+- which doses fall below a single droplet and would receive nothing at all --
+  with the intermediate dilution that would fix it
+- which source wells are asked for more than they hold above their dead volume
+- which destination wells end up over the solvent limit for cells
+
+It can also add vehicle backfill so every well carries the same solvent load.
+Droplet size, dead volume and assay volume are all settings, so it is not tied
+to one machine.
+
 ## What it does
 
 ```bash

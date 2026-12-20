@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 import anyplate as ap
+from anyplate import transfer as tp
 from anyplate.demo import DRUGS, _demo_wells, write_examples
 from anyplate.read import (PlateReadError, guess_plate_size, index_to_row_label,
                            row_label_to_index, to_number)
@@ -481,3 +482,154 @@ def test_two_separate_plates_are_not_merged_by_the_gap_rule():
     plate = ap.read_plate(Path(__file__).parent.parent / "examples" / "tabs_two_plates.txt")
     assert plate.data["plate"].nunique() == 2
     assert len(plate.data) == 192
+
+
+# ------------------------------------------------------------ transfer lists
+
+def _write(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text.strip() + "\n")
+    return path
+
+
+def _source(tmp_path, body="Src01,A1,CompoundA,10 mM,60 ul"):
+    return _write(tmp_path, "source.csv",
+                  "Source Plate,Well,Compound,Stock,Volume\n" + body)
+
+
+def test_an_exact_dose_becomes_a_whole_number_of_droplets(tmp_path):
+    """10 uM in 25 uL from a 10 mM stock is 25 nL: ten droplets, no rounding."""
+    source = tp.read_source_plate(_source(tmp_path))
+    design = tp.read_destination_design(_write(
+        tmp_path, "dest.csv",
+        "Plate,Well,Compound,Final,Assay volume\nD1,A1,CompoundA,10 uM,25 ul"))
+    plan = tp.plan_transfers(source, design)
+
+    assert len(plan.transfers) == 1
+    assert plan.transfers.iloc[0]["Transfer Volume"] == pytest.approx(25.0)
+    delivered = plan.doses.iloc[0]
+    assert delivered["droplets"] == 10
+    assert delivered["delivered_uM"] == pytest.approx(10.0)
+    assert delivered["error_percent"] == pytest.approx(0.0)
+    assert not plan.problems
+
+
+def test_a_dose_between_droplets_reports_what_is_actually_delivered(tmp_path):
+    """3.333 uM needs 8.33 nL. The machine gives 7.5, so the well gets 3 uM.
+
+    This is the failure the whole module exists for: a spreadsheet would
+    write 8.33, the dispenser would round it, and the protocol would carry a
+    concentration the plate never saw.
+    """
+    source = tp.read_source_plate(_source(tmp_path))
+    design = tp.read_destination_design(_write(
+        tmp_path, "dest.csv",
+        "Plate,Well,Compound,Final,Assay volume\nD1,A1,CompoundA,3.333 uM,25 ul"))
+    plan = tp.plan_transfers(source, design)
+
+    delivered = plan.doses.iloc[0]
+    assert delivered["droplets"] == 3
+    assert delivered["transfer_nL"] == pytest.approx(7.5)
+    assert delivered["delivered_uM"] == pytest.approx(3.0, abs=0.01)
+    assert any("cannot be hit exactly" in p for p in plan.problems)
+
+
+def test_a_dose_below_one_droplet_is_refused_with_the_dilution_needed(tmp_path):
+    """Below one droplet the well gets nothing at all, silently, on a real run."""
+    source = tp.read_source_plate(_source(tmp_path))
+    design = tp.read_destination_design(_write(
+        tmp_path, "dest.csv",
+        "Plate,Well,Compound,Final,Assay volume\nD1,A1,CompoundA,0.05 uM,25 ul"))
+    plan = tp.plan_transfers(source, design)
+
+    assert len(plan.transfers) == 0, "a well that gets nothing must not be in the list"
+    problem = " ".join(plan.problems)
+    assert "receive nothing" in problem
+    assert "1 uM" in problem, "must state the lowest reachable concentration"
+    assert "1 in 20" in problem, "must state the dilution that fixes it"
+
+
+def test_a_combination_is_two_transfers_into_one_well(tmp_path):
+    source = tp.read_source_plate(_write(
+        tmp_path, "source.csv",
+        "Source Plate,Well,Compound,Stock,Volume\n"
+        "Src01,A1,CompoundA,10 mM,60 ul\nSrc01,A2,CompoundB,10 mM,60 ul"))
+    design = tp.read_destination_design(_write(
+        tmp_path, "dest.csv",
+        "Plate,Well,Compound,Final,Assay volume\n"
+        "D1,B2,CompoundA,10 uM,25 ul\nD1,B2,CompoundB,5 uM,25 ul"))
+    plan = tp.plan_transfers(source, design)
+
+    assert len(plan.transfers) == 2
+    assert set(plan.transfers["Destination Well"]) == {"B2"}
+    assert sorted(plan.transfers["Transfer Volume"]) == [12.5, 25.0]
+
+
+def test_a_source_well_asked_for_more_than_it_holds_is_flagged(tmp_path):
+    """Running a source well dry mid-plate ruins everything after it."""
+    source = tp.read_source_plate(_write(
+        tmp_path, "source.csv",
+        "Source Plate,Well,Compound,Stock,Volume\n"
+        "Src01,A1,CompoundA,10 mM,16 ul"))          # 1 uL usable over 15 dead
+    rows = ["Plate,Well,Compound,Final,Assay volume"]
+    for row in "ABCDEFGH":
+        for col in range(1, 13):
+            rows.append(f"D1,{row}{col},CompoundA,10 uM,25 ul")
+    design = tp.read_destination_design(_write(tmp_path, "dest.csv", "\n".join(rows)))
+    plan = tp.plan_transfers(source, design)
+
+    assert any("dead volume" in p for p in plan.problems)
+
+
+def test_no_volume_column_means_the_check_is_skipped_and_said_so(tmp_path):
+    source = tp.read_source_plate(_write(
+        tmp_path, "source.csv",
+        "Source Plate,Well,Compound,Stock\nSrc01,A1,CompoundA,10 mM"))
+    design = tp.read_destination_design(_write(
+        tmp_path, "dest.csv",
+        "Plate,Well,Compound,Final,Assay volume\nD1,A1,CompoundA,10 uM,25 ul"))
+    plan = tp.plan_transfers(source, design)
+    assert any("no volume column" in note for note in plan.notes)
+
+
+def test_units_are_converted_not_assumed(tmp_path):
+    """nM against mM must give the same answer as uM against uM."""
+    source = tp.read_source_plate(_write(
+        tmp_path, "source.csv",
+        "Source Plate,Well,Compound,Stock\nSrc01,A1,CompoundA,10000 uM"))
+    design = tp.read_destination_design(_write(
+        tmp_path, "dest.csv",
+        "Plate,Well,Compound,Final,Assay volume\nD1,A1,CompoundA,10000 nM,25 ul"))
+    plan = tp.plan_transfers(source, design)
+    assert plan.transfers.iloc[0]["Transfer Volume"] == pytest.approx(25.0)
+
+
+def test_a_missing_unit_stops_rather_than_guessing(tmp_path):
+    """Guessing a unit would be wrong by a factor of a thousand."""
+    with pytest.raises(tp.TransferError, match="No concentration unit"):
+        tp.read_source_plate(_write(
+            tmp_path, "source.csv",
+            "Source Plate,Well,Compound,Stock\nSrc01,A1,CompoundA,10"))
+
+
+def test_backfill_levels_the_solvent_across_every_well(tmp_path):
+    source = tp.read_source_plate(_write(
+        tmp_path, "source.csv",
+        "Source Plate,Well,Compound,Stock,Volume\n"
+        "Src01,A1,CompoundA,10 mM,60 ul\nSrc01,P24,DMSO,0 mM,60 ul"))
+    design = tp.read_destination_design(_write(
+        tmp_path, "dest.csv",
+        "Plate,Well,Compound,Final,Assay volume\n"
+        "D1,A1,CompoundA,10 uM,25 ul\nD1,A2,CompoundA,2 uM,25 ul"))
+    plan = tp.plan_transfers(source, design, vehicle_compound="DMSO", backfill=True)
+
+    totals = plan.transfers.groupby("Destination Well")["Transfer Volume"].sum()
+    assert totals["A1"] == pytest.approx(totals["A2"]), "wells must match on solvent"
+    assert any("backfill" in note for note in plan.notes)
+
+
+def test_a01_and_a1_are_the_same_well(tmp_path):
+    source = tp.read_source_plate(_write(
+        tmp_path, "source.csv",
+        "Source Plate,Well,Compound,Stock\nSrc01,A01,CompoundA,10 mM"))
+    assert source.iloc[0]["source_well"] == "A1"
