@@ -116,6 +116,41 @@ def dose_response_plot(data: pd.DataFrame, fits: pd.DataFrame,
 
 # ---------------------------------------------------------------- the report
 
+def synergy_heatmap(result, model: str = "Bliss"):
+    """The synergy surface, red for synergy and blue for antagonism.
+
+    The colour scale is deliberately symmetric about zero so that a surface
+    with no interaction looks blank rather than looking like a result.
+    """
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import TwoSlopeNorm
+
+    grid = result.delta[model]
+    figure, axes = plt.subplots(
+        figsize=(1.0 + 0.62 * len(result.doses_second),
+                 1.0 + 0.62 * len(result.doses_first)))
+    limit = float(np.nanmax(np.abs(grid))) if np.isfinite(grid).any() else 1.0
+    limit = max(limit, 1.0)
+    mesh = axes.imshow(grid, cmap="RdBu_r", origin="lower", aspect="auto",
+                       norm=TwoSlopeNorm(vmin=-limit, vcenter=0.0, vmax=limit))
+    axes.set_xticks(range(len(result.doses_second)),
+                    [f"{d:g}" for d in result.doses_second], fontsize=8)
+    axes.set_yticks(range(len(result.doses_first)),
+                    [f"{d:g}" for d in result.doses_first], fontsize=8)
+    axes.set_xlabel(f"{result.second} ({result.unit_second})", fontsize=9)
+    axes.set_ylabel(f"{result.first} ({result.unit_first})", fontsize=9)
+    axes.set_title(f"{model} synergy score", fontsize=10)
+    for i in range(grid.shape[0]):
+        for j in range(grid.shape[1]):
+            if np.isfinite(grid[i, j]):
+                axes.text(j, i, f"{grid[i, j]:.0f}", ha="center", va="center",
+                          fontsize=7.5,
+                          color="#fff" if abs(grid[i, j]) > limit * 0.6 else INK)
+    figure.colorbar(mesh, ax=axes, shrink=.85, label="points of effect")
+    figure.tight_layout()
+    return figure
+
+
 def _table(frame: pd.DataFrame, highlight: str | None = None) -> str:
     head = "".join(f"<th>{html.escape(str(column))}</th>" for column in frame.columns)
     body = []
@@ -137,7 +172,8 @@ def _table(frame: pd.DataFrame, highlight: str | None = None) -> str:
 
 def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
                  checks: list, fits: pd.DataFrame | None = None,
-                 settings: dict | None = None) -> Path:
+                 settings: dict | None = None,
+                 synergies: list | None = None) -> Path:
     """Write the whole analysis into one HTML file."""
     path = Path(path)
     settings = settings or {}
@@ -175,6 +211,29 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
             "n_points": "points", "ic50": "IC50", "ic50_low": "IC50 low",
             "ic50_high": "IC50 high", "hill": "Hill slope", "r_squared": "R2"})
         fit_html = f"<h2>Dose-response</h2>{plot_html}{_table(shown)}"
+
+    synergy_html = ""
+    if synergies:
+        blocks = []
+        for result in synergies:
+            pieces = "".join(
+                f'<figure><img alt="{html.escape(model)} synergy" '
+                f'src="data:image/png;base64,{_as_png(synergy_heatmap(result, model))}">'
+                f'</figure>'
+                for model in result.delta if np.isfinite(result.delta[model]).any())
+            notes = "".join(f"<li>{html.escape(note)}</li>" for note in result.notes)
+            blocks.append(
+                f"<h3>{html.escape(result.label)}</h3>"
+                f"{_table(result.summary().drop(columns=['combination']))}"
+                f"<div class='grid'>{pieces}</div>"
+                + (f"<ul class='notes'>{notes}</ul>" if notes else ""))
+        synergy_html = (
+            "<h2>Combination synergy</h2>"
+            "<p class='sub'>Positive is synergy, negative is antagonism, and "
+            "scores are points of effect. The models disagree by design: they "
+            "ask different questions, so a combination that only one of them "
+            "calls synergistic is a weaker claim than one they all agree on.</p>"
+            + "".join(blocks))
 
     settings_rows = pd.DataFrame(
         [{"setting": key, "value": str(value)} for key, value in settings.items()])
@@ -221,6 +280,10 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
  #ap-legend .only{{border:0;background:none;color:{MUTED};font:inherit;font-size:11px;
       cursor:pointer;text-decoration:underline;padding:0 2px}}
  #ap-legend .only:hover{{color:{ACCENT}}}
+ .grid{{display:flex;flex-wrap:wrap;gap:10px}}
+ .grid figure{{margin:0;flex:0 0 auto}}
+ .grid img{{max-width:330px;height:auto}}
+ ul.notes{{color:{MUTED};font-size:13.5px;padding-left:18px}}
 </style></head><body>
 <h1>Plate analysis</h1>
 <p class="sub">{html.escape(Path(source).name)} &middot;
@@ -231,6 +294,7 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
 <h2>Quality checks</h2>
 {_table(check_rows, highlight="verdict") if len(check_rows) else "<p>No checks were run.</p>"}
 {fit_html}
+{synergy_html}
 
 <h2>Pictures</h2>
 {images}
@@ -244,7 +308,9 @@ No data was sent anywhere.<br>
 Curves are the four-parameter logistic
 <code>y = bottom + (top - bottom) / (1 + (dose/IC50)^hill)</code>,
 the same equation GraphPad Prism and the R drc package use, so the numbers
-can be checked against either.
+can be checked against either.<br>
+Synergy uses HSA, Bliss (1939), Loewe (1953) and ZIP (Yadav et al. 2015);
+sensitivity scores use DSS (Yadav et al. 2014).
 </footer>
 </body></html>"""
 

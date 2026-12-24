@@ -63,12 +63,13 @@ suite; nothing in it is a plan.
 - A self-contained HTML report and tidy CSV output
 - A browser page for people who do not use a terminal
 
-**Being built next**
-
-- Combination matrices with synergy scoring
-
 **Recently added**
 
+- Combination matrices scored by HSA, Bliss, Loewe and ZIP, with a synergy
+  heatmap per model and a plain reading of whether the models agree
+- Drug sensitivity scores (DSS1, DSS2, DSS3) per compound
+- Doses read out of plate-map labels, so a plate anyplate designed can be
+  analysed by anyplate without editing the map by hand
 - Two readouts in one analysis, told apart automatically
 - A dose-response plot you can click compounds in and out of
 
@@ -113,6 +114,32 @@ anyplate design experiment_plan.txt --out design/ --source source_plate.csv
 
 Out comes the destination design that the transfer list reads, and a plate map
 to print and keep on the bench.
+
+A plate map may carry the dose in the label, like `Compound A 40uM` or
+`Compound A 40uM + Compound B 20uM`. Those are split into compound and dose
+automatically, so the map you print is the map you analyse. A label with no
+concentration unit, like `Patient 12`, is never touched.
+
+### Combination synergy
+
+Wells labelled `A 10uM + B 5uM`, with each drug's own dose series on the same
+plate, are scored automatically:
+
+```
+anyplate analyse readings.csv --layout plate_map.csv --out results/
+```
+
+```
+Combination synergy:
+  Compound A + Compound B: HSA +26.8  Bliss +17.2  Loewe +21.2  ZIP +17.2
+    every model agrees this is a real interaction.
+```
+
+Scores are points of effect: positive is synergy, negative is antagonism, and
+roughly ±10 is the usual threshold for calling it anything at all. The models
+are reported together on purpose, because they ask different questions and a
+combination only one of them likes is a weak claim. `synergy.csv` has one row
+per model and `synergy_matrices.csv` the score at every dose pair.
 
 **It lays the plate out so the quality checks can work later.** A dose series
 drawn straight down a column puts every repeat of a condition in the same
@@ -258,13 +285,21 @@ so if you only want the parsing, take that and do the rest yourself.
 | Runs offline on a laptop | yes | yes | self-hosted server | R / Shiny | web app |
 | Automatic quality checks | **yes** | no | some | yes | outlier detection |
 | Dose-response curves | yes | yes | yes | yes | yes |
-| Drug combination synergy | not yet | no | no | no | **yes, the best** |
+| Drug combination synergy | yes, 4 models | no | no | no | **yes, the best** |
 | Cost | free, MIT | ~$260/year | free | free | free |
 
 anyplate is not trying to beat those tools at statistics — they are published,
 peer-reviewed and good. It does the unglamorous part none of them do, and then
-hands over clean data. For synergy, use SynergyFinder; export `wells.csv` and
-it will take it.
+hands over clean data.
+
+SynergyFinder is still the more thorough synergy tool and is worth using when
+you can. anyplate scores combinations so that a plate can be read end to end
+without leaving the machine it was measured on, which matters when the data
+cannot be uploaded anywhere. The four models are implemented from the original
+papers, and the test suite checks them against surfaces whose answer is known:
+a Bliss-additive matrix scores zero on Bliss, a Loewe-additive one scores zero
+on Loewe. If anyplate and SynergyFinder disagree on your data, trust
+SynergyFinder and please open an issue.
 
 ## Install
 

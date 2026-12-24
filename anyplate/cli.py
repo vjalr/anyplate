@@ -15,6 +15,7 @@ import pandas as pd
 
 from . import __version__
 from .fit import compare_readouts, fit_dose_response, normalise
+from .synergy import score_all, sensitivity_table
 from .layout import apply_layout, read_layout
 from .qc import check_all
 from .read import PlateReadError, read_plate
@@ -176,6 +177,46 @@ def command_analyse(args) -> int:
         if made:
             _say(f"{TICK} {made} single-compound figure(s) in {curves}/")
 
+    synergies = []
+    sensitivity = pd.DataFrame()
+    if fits is not None and "effect_percent" in wells.columns:
+        synergies = score_all(wells)
+        if synergies:
+            pd.concat([r.summary() for r in synergies]).to_csv(
+                out / "synergy.csv", index=False)
+            frames = []
+            for result in synergies:
+                for model in result.delta:
+                    table = result.matrix_table(model).reset_index()
+                    table.insert(0, "model", model)
+                    table.insert(0, "combination", result.label)
+                    frames.append(table)
+            pd.concat(frames).to_csv(out / "synergy_matrices.csv", index=False)
+            _say()
+            _say(f"{TICK} Combination synergy:")
+            for result in synergies:
+                scores = "  ".join(
+                    f"{m} {result.score[m]:+.1f}" for m in result.score
+                    if result.score[m] == result.score[m])
+                _say(f"    {result.label}: {scores}")
+                agree = [m for m in result.score
+                         if result.score[m] == result.score[m]
+                         and abs(result.score[m]) >= 10]
+                if len(agree) == len([m for m in result.score
+                                      if result.score[m] == result.score[m]]):
+                    _say("      every model agrees this is a real interaction.")
+                elif not agree:
+                    _say("      no model calls this an interaction.")
+                else:
+                    _say(f"      only {', '.join(agree)} call(s) it an "
+                         "interaction, so the claim is weak.")
+                for note in result.notes:
+                    _say(f"      ! {note}")
+
+        sensitivity = sensitivity_table(wells)
+        if len(sensitivity):
+            sensitivity.to_csv(out / "sensitivity_dss.csv", index=False)
+
     comparison = pd.DataFrame()
     if fits is not None and "readout" in wells.columns and wells["readout"].nunique() > 1:
         comparison = compare_readouts(wells)
@@ -187,7 +228,8 @@ def command_analyse(args) -> int:
                 _say(f"    {row['condition']}: {row['reading']}")
     report_path = write_report(out / "report.html",
                                wells=wells, source=", ".join(Path(f).name for f in files),
-                               checks=checks, fits=fits, settings=settings)
+                               checks=checks, fits=fits, settings=settings,
+                               synergies=synergies)
 
     _say()
     _say(f"{TICK} Written to {out}/")
@@ -196,6 +238,11 @@ def command_analyse(args) -> int:
     _say(f"    quality_checks.csv  the checks above")
     if fits is not None and len(fits):
         _say(f"    dose_response.csv   IC50 values")
+    if synergies:
+        _say(f"    synergy.csv         one score per model")
+        _say(f"    synergy_matrices.csv  the score at every dose pair")
+    if len(sensitivity):
+        _say(f"    sensitivity_dss.csv  DSS per compound")
     return 0 if all(r.verdict != "fail" for r in checks) else 2
 
 

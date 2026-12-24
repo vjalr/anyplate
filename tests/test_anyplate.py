@@ -941,3 +941,147 @@ def test_the_plot_needs_nothing_from_the_internet():
 
 def test_an_empty_fit_table_produces_no_plot_rather_than_a_broken_one():
     assert rp.interactive_dose_response([], "Response") == ""
+
+
+# ---------------------------------------------------------------- synergy
+
+def _combo_frame(surface, curve_a, curve_b, doses_a, doses_b):
+    """Wells for a two-drug matrix plus both single-agent series."""
+    from anyplate.synergy import hill
+    rows = [{"condition": "A", "dose": x, "dose_2": np.nan, "role": "sample",
+             "effect_percent": float(hill(x, *curve_a)) * 100} for x in doses_a]
+    rows += [{"condition": "B", "dose": y, "dose_2": np.nan, "role": "sample",
+              "effect_percent": float(hill(y, *curve_b)) * 100} for y in doses_b]
+    rows += [{"condition": "A + B", "dose": x, "dose_2": y, "role": "sample",
+              "effect_percent": float(surface[i, j]) * 100}
+             for i, x in enumerate(doses_a) for j, y in enumerate(doses_b)]
+    return pd.DataFrame(rows)
+
+
+CURVE_A = (0.95, 10.0, 1.3)
+CURVE_B = (0.90, 4.0, 1.0)
+DOSES_A = np.array([0.625, 1.25, 2.5, 5, 10, 20, 40])
+DOSES_B = np.array([0.5, 1, 2, 4, 8, 16])
+
+
+def test_a_bliss_additive_combination_scores_zero_on_bliss():
+    from anyplate.synergy import bliss_reference, hill, score_combination
+    effect_a = hill(DOSES_A, *CURVE_A)[:, None]
+    effect_b = hill(DOSES_B, *CURVE_B)[None, :]
+    frame = _combo_frame(bliss_reference(effect_a, effect_b),
+                         CURVE_A, CURVE_B, DOSES_A, DOSES_B)
+    result = score_combination(frame, "A", "B")
+    assert abs(result.score["Bliss"]) < 1e-6
+    assert abs(result.score["ZIP"]) < 0.5
+
+
+def test_a_loewe_additive_combination_scores_zero_on_loewe():
+    from anyplate.synergy import loewe_reference, score_combination
+    truth = loewe_reference(DOSES_A, DOSES_B, CURVE_A, CURVE_B)
+    frame = _combo_frame(np.nan_to_num(truth, nan=0.0),
+                         CURVE_A, CURVE_B, DOSES_A, DOSES_B)
+    result = score_combination(frame, "A", "B")
+    defined = np.isfinite(truth)
+    assert np.nanmax(np.abs(result.delta["Loewe"][defined])) < 1e-6
+
+
+def test_planted_synergy_is_found_by_every_model():
+    from anyplate.synergy import bliss_reference, hill, score_combination
+    effect_a = hill(DOSES_A, *CURVE_A)[:, None]
+    effect_b = hill(DOSES_B, *CURVE_B)[None, :]
+    surface = np.clip(bliss_reference(effect_a, effect_b) + 0.15, 0, 1)
+    result = score_combination(_combo_frame(surface, CURVE_A, CURVE_B,
+                                            DOSES_A, DOSES_B), "A", "B")
+    assert all(result.score[model] > 0 for model in ("HSA", "Bliss", "Loewe", "ZIP"))
+    assert abs(result.score["Bliss"] - 15) < 3
+
+
+def test_antagonism_reads_negative():
+    from anyplate.synergy import bliss_reference, hill, score_combination
+    effect_a = hill(DOSES_A, *CURVE_A)[:, None]
+    effect_b = hill(DOSES_B, *CURVE_B)[None, :]
+    surface = np.clip(bliss_reference(effect_a, effect_b) - 0.15, 0, 1)
+    result = score_combination(_combo_frame(surface, CURVE_A, CURVE_B,
+                                            DOSES_A, DOSES_B), "A", "B")
+    assert all(result.score[model] < 0 for model in ("HSA", "Bliss", "Loewe", "ZIP"))
+
+
+def test_hsa_is_the_better_single_agent():
+    from anyplate.synergy import hill, hsa_reference
+    a, b = hill(np.array([5.0]), *CURVE_A), hill(np.array([8.0]), *CURVE_B)
+    assert hsa_reference(a, b)[0] == max(a[0], b[0])
+
+
+def test_the_hill_curve_inverts_exactly():
+    from anyplate.synergy import _dose_for_effect, hill
+    for effect in (0.1, 0.4, 0.8):
+        dose = _dose_for_effect(effect, *CURVE_A)
+        assert abs(float(hill(dose, *CURVE_A)) - effect) < 1e-9
+
+
+def test_a_dose_pair_with_a_zero_concentration_scores_zero():
+    from anyplate.synergy import bliss_reference, hill, score_combination
+    doses_a = np.array([0.0, 1.0, 10.0, 40.0])
+    effect_a = hill(doses_a, *CURVE_A)[:, None]
+    effect_b = hill(DOSES_B, *CURVE_B)[None, :]
+    surface = np.clip(bliss_reference(effect_a, effect_b) + 0.2, 0, 1)
+    result = score_combination(_combo_frame(surface, CURVE_A, CURVE_B,
+                                            doses_a, DOSES_B), "A", "B")
+    assert np.all(result.delta["Bliss"][0, :] == 0)
+
+
+def test_synergy_needs_both_single_agent_series():
+    from anyplate.synergy import SynergyError, score_combination
+    frame = pd.DataFrame([
+        {"condition": "A + B", "dose": 1.0, "dose_2": 2.0, "role": "sample",
+         "effect_percent": 50.0}])
+    with pytest.raises(SynergyError, match="needs its own dose series"):
+        score_combination(frame, "A", "B")
+
+
+def test_dss_is_zero_for_an_inactive_drug_and_one_for_a_total_one():
+    from anyplate.synergy import drug_sensitivity_score
+    assert drug_sensitivity_score(0.02, 10, 1, 0.01, 100)["dss1"] == 0.0
+    assert abs(drug_sensitivity_score(1.0, 1e-6, 1, 0.01, 100)["dss1"] - 1.0) < 1e-3
+
+
+def test_dss_rises_with_a_wider_active_window():
+    from anyplate.synergy import drug_sensitivity_score
+    narrow = drug_sensitivity_score(0.9, 30.0, 1.0, 0.1, 40)["dss1"]
+    wide = drug_sensitivity_score(0.9, 0.3, 1.0, 0.1, 40)["dss1"]
+    assert wide > narrow
+
+
+# ------------------------------------------- doses inside plate-map labels
+
+def test_a_label_with_a_unit_is_split_into_compound_and_dose():
+    from anyplate.layout import split_label
+    assert split_label("Compound A 40uM") == [("Compound A", 40.0, "uM")]
+    assert split_label("Compound A 40uM + Compound B 20uM") == [
+        ("Compound A", 40.0, "uM"), ("Compound B", 20.0, "uM")]
+
+
+def test_a_label_without_a_unit_is_left_alone():
+    from anyplate.layout import split_label
+    for text in ("vehicle", "untreated", "Patient 12", "Sample 3", "Compound A"):
+        assert split_label(text) == []
+
+
+def test_a_compound_whose_name_contains_digits_keeps_them():
+    from anyplate.layout import split_label
+    assert split_label("BAY 11-7082 5 uM") == [("BAY 11-7082", 5.0, "uM")]
+    assert split_label("Cmpd 1 10 ug/ml") == [("Cmpd 1", 10.0, "ug/ml")]
+
+
+def test_a_combination_is_left_out_of_the_single_curve_fitting():
+    from anyplate.fit import fit_dose_response
+    rows = []
+    for dose in (0.5, 1, 2, 4, 8, 16):
+        rows.append({"condition": "A", "dose": dose, "dose_2": np.nan,
+                     "role": "sample", "plate": "p",
+                     "normalised": 100 / (1 + (dose / 4) ** 1.0)})
+        rows.append({"condition": "A + B", "dose": dose, "dose_2": 2.0,
+                     "role": "sample", "plate": "p", "normalised": 40.0})
+    fits = fit_dose_response(pd.DataFrame(rows))
+    assert "A + B" not in set(fits["condition"])
+    assert "A" in set(fits["condition"])

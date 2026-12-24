@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .read import (PlateReadError, _looks_like_column_header, _sheet_rows,
@@ -170,8 +171,80 @@ def read_layout(path: str | Path) -> pd.DataFrame:
     )
 
 
+# A concentration unit, which is what tells "Compound A 40uM" (a dose) apart
+# from "Patient 12" (not one). A label is only split when a unit is present.
+_CONC_UNIT = re.compile(
+    r"^(?:[munpfkMG\u00b5]?M|[munpf\u00b5]?[gG]\s*/\s*[mu\u00b5]?[lL]|%|[munpf\u00b5]?[mM]ol(?:/[lL])?)$"
+)
+# The name is greedy so that the dose taken is the LAST number in the label:
+# "Cmpd 1 10 ug/ml" is compound "Cmpd 1" at 10 ug/ml, not compound "Cmpd" at 1.
+_LABELLED_DOSE = re.compile(
+    r"^\s*(?P<name>.+)\s+"
+    r"(?P<dose>[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)\s*"
+    r"(?P<unit>\S{1,10})\s*$"
+)
+
+
+def split_label(text: object) -> list[tuple[str, float, str]]:
+    """Pull compounds and doses out of a plate-map label.
+
+    ``"Compound A 40uM"`` gives one part, ``"Compound A 40uM + Compound B 20uM"``
+    gives two. A label with no concentration unit (``"vehicle"``, ``"Patient
+    12"``) gives nothing, so plain names are never mangled into doses.
+    """
+    if text is None or (isinstance(text, float) and pd.isna(text)):
+        return []
+    parts: list[tuple[str, float, str]] = []
+    for piece in re.split(r"\s+\+\s+", str(text).strip()):
+        match = _LABELLED_DOSE.match(piece)
+        if not match or not _CONC_UNIT.match(match.group("unit")):
+            return []
+        dose = to_number(match.group("dose"))
+        name = match.group("name").strip()
+        if dose is None or not re.search(r"[^\W\d_]", name):
+            return []          # a name needs a letter; "12 40uM" is not a compound
+        parts.append((name, float(dose), match.group("unit")))
+    return parts
+
+
+def _split_labels_into_doses(layout: pd.DataFrame) -> pd.DataFrame:
+    """Turn labels like ``"Compound A 40uM"`` into condition plus dose.
+
+    A grid plate map carries the dose inside the label, so without this the
+    curve fitting has nothing to fit against. Only applied when the map has no
+    dose column of its own, and only when some labels really do carry a unit.
+    """
+    if "dose" in layout.columns or "condition" not in layout.columns:
+        return layout
+    parsed = [split_label(value) for value in layout["condition"]]
+    if not any(parsed):
+        return layout
+
+    conditions, doses, units, doses_2, units_2 = [], [], [], [], []
+    for original, bits in zip(layout["condition"], parsed):
+        if not bits:
+            conditions.append(original)
+            doses.append(np.nan); units.append(None)
+            doses_2.append(np.nan); units_2.append(None)
+            continue
+        conditions.append(" + ".join(name for name, _, _ in bits))
+        doses.append(bits[0][1]); units.append(bits[0][2])
+        doses_2.append(bits[1][1] if len(bits) > 1 else np.nan)
+        units_2.append(bits[1][2] if len(bits) > 1 else None)
+
+    layout = layout.copy()
+    layout["condition"] = conditions
+    layout["dose"] = doses
+    layout["unit"] = units
+    if any(not pd.isna(value) for value in doses_2):
+        layout["dose_2"] = doses_2
+        layout["unit_2"] = units_2
+    return layout
+
+
 def _tidy(layout: pd.DataFrame) -> pd.DataFrame:
     """Make doses numeric and work out which wells are controls."""
+    layout = _split_labels_into_doses(layout)
     if "dose" in layout:
         layout["dose"] = [to_number(value) for value in layout["dose"]]
     if "role" in layout:

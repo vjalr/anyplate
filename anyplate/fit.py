@@ -286,6 +286,11 @@ def fit_dose_response(data: pd.DataFrame, response: str = "normalised",
         raise ValueError(f"No '{response}' column; run normalise() first.")
 
     samples = data[data.get("role", "sample") == "sample"]
+    # A combination matrix is not a dose series: fitting one curve through a
+    # grid of two drugs gives a meaningless IC50 and a terrible R-squared.
+    # Those belong to the synergy models instead.
+    if "dose_2" in samples.columns:
+        samples = samples[samples["dose_2"].isna()]
     if exclude_outliers:
         from .qc import find_outliers
         flagged = find_outliers(data)
