@@ -516,7 +516,9 @@ _REPLICATE_WORDS = {"singlicate": 1, "duplicate": 2, "triplicate": 3,
 _CONTROL_WORDS = {
     "dmso": "vehicle", "vehicle": "vehicle", "untreated": "untreated",
     "media": "untreated", "medium": "untreated", "blank": "blank",
-    "positive": "positive", "staurosporine": "positive", "benzethonium": "positive",
+    "positive": "positive", "staurosporine": "positive",
+    "benzethonium": "positive", "bzcl": "positive", "benzethonium chloride": "positive",
+    "puromycin": "positive", "triton": "positive", "digitonin": "positive",
     "negative": "vehicle",
 }
 _NOT_A_COMPOUND = {
@@ -602,6 +604,41 @@ def understand(text: str) -> tuple[Plan, list[str]]:
         plan.keep_edges_empty = True
         notes.append("Outer wells left empty, because you asked for it.")
 
+    # ---- controls the person named outright: "BzCl as a positive control".
+    # Done before the dose series, or "BzCl at 100 uM as a control" would also
+    # be read as a compound to titrate.
+    named_controls: set[str] = set()
+    declared = re.compile(
+        r"\b(?P<name>[A-Za-z][\w\-]{0,28}(?:\s+[A-Za-z][\w\-]{0,20})?)\s+"
+        r"(?:at\s+(?P<dose>\d*\.?\d+\s*(?:[munpfµμ]?[mM]|%))\s+)?"
+        r"as\s+(?:a|an|the)?\s*"
+        r"(?P<role>positive|negative|vehicle|killing|kill|background|blank)?\s*"
+        r"control", re.I)
+    for match in declared.finditer(said):
+        raw = _clean_compound(match.group("name"))
+        if not _looks_like_compound(raw):
+            continue
+        role = (match.group("role") or "").lower()
+        role = {"killing": "positive", "kill": "positive",
+                "background": "blank"}.get(role, role)
+        if not role:
+            role = _CONTROL_WORDS.get(raw.lower(), "positive")
+        wells = max(8, plan.replicates * 4)
+        # both searches run over the lowercased text, so the name must be
+        # lowercased too or "24 wells of BzCl" never matches
+        lower_name = re.escape(raw.lower())
+        count = (re.search(rf"(\d+)\s*wells?[^.]{{0,24}}?{lower_name}", lowered)
+                 or re.search(rf"{lower_name}[^.]{{0,70}}?(\d+)\s*wells?", lowered))
+        if count:
+            wells = int(count.group(1))
+        plan.controls.append(Control(name=role, wells=wells, compound=raw,
+                                     dose=match.group("dose")))
+        named_controls.add(raw.lower())
+        notes.append(
+            f"Control '{raw}' used as the {role} control"
+            + (f" at {match.group('dose')}" if match.group("dose") else "")
+            + (f", {wells} wells." if count else f", {wells} wells (count assumed)."))
+
     # ---- dose series: "<compound> from 40 uM, 8 doses, 3-fold"
     # At most three words before the dose, so a sentence like "I want to screen
     # Drug X at 10 uM" yields "Drug X" rather than the whole clause.
@@ -615,7 +652,7 @@ def understand(text: str) -> tuple[Plan, list[str]]:
         name = _clean_compound(match.group("name"))
         if not _looks_like_compound(name) or name.lower() in seen:
             continue
-        if name.lower() in _CONTROL_WORDS:
+        if name.lower() in _CONTROL_WORDS or name.lower() in named_controls:
             continue
         # Only look forward, and stop at the next compound's dose, or one
         # compound's "10 doses, half-log" is read as the next one's too.
@@ -692,6 +729,8 @@ def understand(text: str) -> tuple[Plan, list[str]]:
     for word, role in _CONTROL_WORDS.items():
         if re.search(rf"\b{re.escape(word)}\b", lowered):
             if any(c.name == role for c in plan.controls):
+                continue
+            if word in named_controls:
                 continue
             count = re.search(rf"(\d+)\s*(?:wells?\s*(?:of|for)\s*)?{re.escape(word)}",
                               lowered) or re.search(

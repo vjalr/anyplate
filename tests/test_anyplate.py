@@ -1203,3 +1203,37 @@ def test_a_free_text_plan_builds_a_real_layout():
     assert design.used > 0
     labels = set(design.wells["label"])
     assert any("+" in str(one) for one in labels)
+
+
+def test_a_named_compound_can_be_declared_as_a_control():
+    from anyplate.design import build_design, understand
+    plan, notes = understand(
+        "Compound A from 40 uM, 8 doses, 3-fold. Add BzCl as a positive "
+        "control. DMSO vehicle too.")
+    positives = [c for c in plan.controls if c.name == "positive"]
+    assert len(positives) == 1
+    assert positives[0].compound == "BzCl"
+    # and it must not also be titrated as a drug
+    assert "BzCl" not in [s.compound for s in plan.series]
+    assert any("BzCl" in note for note in notes)
+    design = build_design(plan)
+    wells = design.wells[design.wells["compound"].astype(str) == "BzCl"]
+    assert len(wells) > 0
+    assert set(wells["role"]) == {"positive"}
+
+
+def test_a_control_keeps_the_dose_and_well_count_it_was_given():
+    from anyplate.design import understand
+    plan, _ = understand(
+        "Compound A from 40 uM, 8 doses, plus BzCl at 100 uM as a positive "
+        "control, 16 wells")
+    control = [c for c in plan.controls if c.compound == "BzCl"][0]
+    assert control.dose.replace(" ", "") == "100uM"
+    assert control.wells == 16
+
+
+def test_wells_before_the_control_name_are_counted_too():
+    from anyplate.design import understand
+    plan, _ = understand(
+        "Compound A from 40 uM, 8 doses, 24 wells of BzCl as a positive control")
+    assert [c for c in plan.controls if c.compound == "BzCl"][0].wells == 24
