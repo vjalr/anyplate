@@ -1237,3 +1237,15 @@ def test_wells_before_the_control_name_are_counted_too():
     plan, _ = understand(
         "Compound A from 40 uM, 8 doses, 24 wells of BzCl as a positive control")
     assert [c for c in plan.controls if c.compound == "BzCl"][0].wells == 24
+
+
+def test_a_plan_too_big_for_the_plate_says_so_instead_of_crashing():
+    from anyplate.design import build_design, understand
+    plan, _ = understand(
+        "Compound A from 40 uM, 10 doses, and Compound B from 10 uM, 10 doses, "
+        "and Compound C from 1 uM, 10 doses. Combine Compound A and Compound B "
+        "8 by 8. 96-well plate, 6 replicates.")
+    design = build_design(plan)
+    assert design.used == 0                 # must not raise
+    assert design.problems
+    assert "96" in design.problems[0] and "wells" in design.problems[0]

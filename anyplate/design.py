@@ -238,6 +238,10 @@ class PlateDesign:
 
     @property
     def used(self) -> int:
+        # A plan that does not fit comes back with no wells at all, and asking
+        # how many it used must answer none rather than raising.
+        if not len(self.wells) or "well" not in self.wells.columns:
+            return 0
         return int(self.wells["well"].nunique())
 
     def as_grid(self, column: str = "label") -> pd.DataFrame:

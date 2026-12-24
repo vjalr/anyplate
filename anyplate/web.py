@@ -400,6 +400,13 @@ class Handler(BaseHTTPRequestHandler):
     def _do_design(self, project: Project, fields: dict, files: dict):
         plan, notes = understand(fields.get("text", ""))
         design = build_design(plan)
+        if not design.used:
+            # The plan does not fit. Say why, and write nothing: half a plate
+            # layout on disk is worse than none.
+            return self._go(self._back(
+                self.path,
+                ["That plan will not fit on the plate, so nothing was written."]
+                + list(design.problems) + notes, "design", bad=True))
         folder = project.section("design")
         write_destination_design(design, folder / "destination_design.csv")
         write_plate_map(design, folder / "plate_map.csv")
