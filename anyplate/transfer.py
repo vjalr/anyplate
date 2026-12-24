@@ -121,10 +121,17 @@ def _to_molar(value: float | None, unit: str | None, fallback: str,
             f"No concentration unit given for {where}. Write it next to the "
             "number (for example '10 mM') or add a unit column, because "
             "guessing it would change every volume in the list.")
+    if unit in {"%", "percent", "v/v", "%v/v", "neat"}:
+        # Vehicles are stocked as a percentage, not a molarity: DMSO at 100%.
+        # That is a real source plate, not a mistake, so it is not an error.
+        # The well simply cannot serve a dose given in molar, and the
+        # unreachable-dose check will say so by name if anything asks it to.
+        return float("nan")
     if unit not in MOLAR:
         raise TransferError(
             f"Concentration unit '{unit}' for {where} is not one anyplate "
-            f"knows. Use one of: {', '.join(sorted(set(MOLAR)))}.")
+            f"knows. Use one of: {', '.join(sorted(set(MOLAR)))}, "
+            "or a percentage for a neat vehicle.")
     return value * MOLAR[unit]
 
 
@@ -276,6 +283,37 @@ def _well_sort_key(well: str) -> tuple:
     return (row, int(number), "")
 
 
+def _best_stock(wells: list, requested: float, assay: float,
+                droplet_nl: float):
+    """Pick which source well to draw from, when a compound has several.
+
+    A lab plates the same drug at more than one strength precisely because no
+    single stock covers a whole dose series: too strong and the bottom doses
+    fall below one droplet and get nothing, too weak and the top dose cannot
+    be reached at all. Always taking the first well throws that away, so each
+    dose is matched to the stock that lands closest to it in whole droplets.
+    """
+    usable = [w for w in wells if float(w["stock_molar"]) > 0]
+    if not usable:
+        return wells[0]
+    if not (requested > 0) or not (assay > 0):
+        return usable[0]
+
+    def judge(well):
+        stock = float(well["stock_molar"])
+        if requested > stock:
+            return (3, 0.0, 0.0)                  # cannot reach this dose
+        exact = (requested * assay / stock) / 1e-9
+        droplets = int(round(exact / droplet_nl))
+        if droplets < 1:
+            return (2, -stock, 0.0)               # would deliver nothing
+        delivered = (droplets * droplet_nl * 1e-9) * stock / assay
+        error = abs((delivered - requested) / requested)
+        return (0 if error <= 0.05 else 1, error, exact)
+
+    return min(usable, key=judge)
+
+
 def plan_transfers(source: pd.DataFrame, destination: pd.DataFrame, *,
                    droplet_nl: float = DROPLET_NL,
                    dead_volume_ul: float = 15.0,
@@ -298,8 +336,14 @@ def plan_transfers(source: pd.DataFrame, destination: pd.DataFrame, *,
     transfers, doses, problems, notes = [], [], [], []
     too_small: dict[str, list] = {}
     no_stock: set[str] = set()
+    # Wells that are meant to receive nothing are not missing compounds.
+    # An untreated control has no drug by definition, and saying it "cannot be
+    # transferred" buries the problems that matter underneath a non-problem.
+    NOTHING_TO_TRANSFER = {"untreated", "blank", "none", "empty", "media",
+                           "medium", "no treatment", "nontreated", "untreated control"}
     unknown = sorted({row["compound"] for _, row in destination.iterrows()
-                      if row["compound"].lower() not in stocks})
+                      if row["compound"].lower() not in stocks
+                      and row["compound"].lower() not in NOTHING_TO_TRANSFER})
     if unknown:
         problems.append(
             f"{len(unknown)} compound(s) in the destination design are not on "
@@ -311,10 +355,9 @@ def plan_transfers(source: pd.DataFrame, destination: pd.DataFrame, *,
         key = want["compound"].lower()
         if key not in stocks:
             continue
-        well = stocks[key][0]                 # first source well holding it
-
         requested = float(want["dose_molar"])
         assay = float(want["assay_l"])
+        well = _best_stock(stocks[key], requested, assay, droplet_nl)
         stock = float(well["stock_molar"])
 
         if requested != requested or assay != assay:

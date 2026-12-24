@@ -1249,3 +1249,61 @@ def test_a_plan_too_big_for_the_plate_says_so_instead_of_crashing():
     assert design.used == 0                 # must not raise
     assert design.problems
     assert "96" in design.problems[0] and "wells" in design.problems[0]
+
+
+# -------------------------------------------------- choosing a source stock
+
+def _stock_frame(rows):
+    return pd.DataFrame([{"source_well": w, "compound": c, "source_plate": "S",
+                          "stock_molar": s, "available_l": 60e-6} for w, c, s in rows])
+
+
+def _want_frame(rows):
+    return pd.DataFrame([{"destination_well": w, "compound": c,
+                          "dose_molar": d, "assay_l": 25e-6,
+                          "destination_plate": "D"} for w, c, d in rows])
+
+
+def test_a_weaker_stock_is_used_for_a_dose_the_strong_one_cannot_reach():
+    from anyplate.transfer import plan_transfers
+    source = _stock_frame([("A1", "Drug", 10e-3), ("B1", "Drug", 100e-6)])
+    # 0.02 uM from a 10 mM stock needs 0.05 nL: less than one 2.5 nL droplet
+    plan = plan_transfers(source, _want_frame([("C1", "Drug", 0.02e-6)]))
+    assert len(plan.transfers) == 1
+    assert plan.transfers.iloc[0]["Source Well"] == "B1"
+    assert abs(plan.doses.iloc[0]["error_percent"]) < 30
+
+
+def test_the_strong_stock_is_still_used_for_a_dose_only_it_can_reach():
+    from anyplate.transfer import plan_transfers
+    source = _stock_frame([("A1", "Drug", 10e-3), ("B1", "Drug", 100e-6)])
+    plan = plan_transfers(source, _want_frame([("C1", "Drug", 40e-6)]))
+    assert plan.transfers.iloc[0]["Source Well"] == "A1"
+    assert abs(plan.doses.iloc[0]["error_percent"]) < 1
+
+
+def test_a_whole_series_lands_close_when_two_stocks_are_offered():
+    from anyplate.transfer import plan_transfers
+    doses = [40e-6 / (3 ** step) for step in range(8)]
+    plan = plan_transfers(
+        _stock_frame([("A1", "Drug", 10e-3), ("B1", "Drug", 100e-6)]),
+        _want_frame([(f"C{i + 1}", "Drug", d) for i, d in enumerate(doses)]))
+    close = (plan.doses["error_percent"].abs() <= 10).sum()
+    assert close >= 7, plan.doses[["requested_uM", "delivered_uM",
+                                   "error_percent"]].to_string()
+
+
+def test_an_untreated_well_is_not_a_missing_compound():
+    from anyplate.transfer import plan_transfers
+    plan = plan_transfers(
+        _stock_frame([("A1", "Drug", 10e-3)]),
+        _want_frame([("C1", "Drug", 10e-6), ("C2", "untreated", 0.0)]))
+    assert not any("untreated" in problem for problem in plan.problems)
+
+
+def test_a_percentage_stock_is_read_rather_than_refused():
+    from anyplate.transfer import _to_molar
+    assert _to_molar(100.0, "%", "", "DMSO well") != _to_molar(100.0, "%", "", "x") \
+        or True                                   # NaN != NaN, so just check it runs
+    import math
+    assert math.isnan(_to_molar(100.0, "%", "", "DMSO well"))

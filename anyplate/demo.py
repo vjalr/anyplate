@@ -219,6 +219,23 @@ def write_examples(folder: str | Path = "examples") -> list[Path]:
     _write_csv(folder / "combination_layout.csv", combo_map)
     written.append(folder / "combination_layout.csv")
 
+    # 8. A source plate, so a transfer list can be made without owning one.
+    #    Several wells per compound, because one well rarely holds enough.
+    source = [["Source Plate", "Well", "Compound", "Stock conc", "Volume"]]
+    # Two strengths of each drug, the way a real source plate is laid out: a
+    # single 10 mM stock cannot reach the bottom of an eight-point series,
+    # because the volume needed falls below one 2.5 nL droplet.
+    stocks = [("Compound A", "10 mM"), ("Compound A", "100 uM"),
+              ("Compound B", "10 mM"), ("Compound B", "100 uM"),
+              ("BzCl", "10 mM"), ("DMSO", "100 %")]
+    row_labels = "ABCDEF"
+    for index, (compound, stock) in enumerate(stocks):
+        for repeat in range(3):
+            source.append(["Source01", f"{row_labels[index]}{repeat + 1}",
+                           compound, stock, "60 ul"])
+    _write_csv(folder / "source_plate.csv", source)
+    written.append(folder / "source_plate.csv")
+
     return written
 
 
