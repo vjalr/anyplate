@@ -1096,7 +1096,7 @@ def test_the_demo_combination_plate_scores_the_synergy_it_was_built_with(tmp_pat
 
     folder = tmp_path / "demo"
     write_examples(folder)
-    wells = apply_layout(read_plate(folder / "combination_readings.csv"),
+    wells = apply_layout(read_plate(folder / "combination_readings.csv").data,
                          read_layout(folder / "combination_layout.csv"))
     results = score_all(normalise(wells))
     assert len(results) == 1
