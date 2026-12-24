@@ -18,7 +18,15 @@ from .qc import Check, PlateReport, check_all, check_plate, find_outliers, z_pri
 from .fit import (CurveFit, compare_readouts, curve_points, fit_dose_response,
                   four_parameter_logistic, normalise)
 
-__version__ = "0.1.0"
+# Taken from the installed package so it cannot drift out of step with
+# pyproject.toml. A stale version here is worse than cosmetic: pip decides
+# whether to upgrade a git install by comparing version numbers, so a version
+# that never moves makes every `pip install --upgrade` a silent no-op.
+try:                                    # pragma: no cover - trivial fallback
+    from importlib.metadata import PackageNotFoundError, version as _version
+    __version__ = _version("anyplate")
+except (ImportError, PackageNotFoundError):  # not installed, run from source
+    __version__ = "0.2.0"
 
 __all__ = [
     "PlateFile", "PlateReadError", "read_plate",
