@@ -27,6 +27,7 @@ from .layout import apply_layout, read_layout
 from .qc import check_all
 from .read import PlateReadError, read_plate
 from .report import write_report
+from .synergy import score_all
 
 PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>anyplate</title>
@@ -245,6 +246,13 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 fits = None
 
+        synergies = []
+        if fits is not None and "effect_percent" in wells.columns:
+            try:
+                synergies = score_all(wells)
+            except Exception:
+                synergies = []
+
         settings = {
             "anyplate version": __version__,
             "data file": name,
@@ -258,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         report = folder / "report.html"
         write_report(report, wells=wells, source=name, checks=checks,
-                     fits=fits, settings=settings)
+                     fits=fits, settings=settings, synergies=synergies)
 
         worst = "pass"
         for one in checks:
@@ -271,6 +279,11 @@ class Handler(BaseHTTPRequestHandler):
                    "warn": "Passed with warnings - read them below.",
                    "fail": "A check failed - do not use these numbers."}[worst]
         curves = f" {len(fits)} curve(s) fitted." if fits is not None and len(fits) else ""
+        if synergies:
+            best = ", ".join(
+                f"{one.label}: Bliss {one.score.get('Bliss', float('nan')):+.1f}"
+                for one in synergies)
+            curves += f" Combination synergy scored ({best})." 
 
         return {"ok": True,
                 "summary": f"{len(wells)} wells read. {verdict}{curves}",
