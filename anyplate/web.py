@@ -23,6 +23,7 @@ from .design import (DesignError, build_design, understand,
                      write_destination_design, write_plate_map)
 from .fit import compare_readouts, fit_dose_response, normalise
 from .layout import apply_layout, read_layout
+from .practice import suggest_source_plate, write_practice_reading
 from .projects import SECTIONS, Project, ProjectError, Workspace
 from .qc import check_all
 from .read import PlateReadError, read_plate
@@ -202,6 +203,15 @@ understood and what it had to assume, before anything is built.</p>
 <h2>Files in this section</h2>{listing("design")}"""
     elif tab == "plates":
         inner = f"""
+<div class="card"><h3>Work out the stocks this design needs</h3>
+<p class="hint">Reads the plate map you built and says what to put on the source
+plate: a few strengths of each compound, so every dose in the series can be
+reached in whole droplets. A starting point to check against your real stocks,
+not a substitute for them.</p>
+<form method="post" action="{base}/stocks">
+<div class="row"><button class="ghost">Suggest a source plate</button></div>
+</form></div>
+
 <div class="card"><h3>Upload a plate design</h3>
 <p class="hint">Your own source or destination plate, if you already have one.
 A destination design built here is already saved under Design.</p>
@@ -238,6 +248,13 @@ well; without it only the quality checks can run.</p>
 <label><input type="checkbox" name="exclude" value="1" style="width:auto">
  Leave flagged wells out of the curves</label>
 <div class="row" style="margin-top:12px"><button>Analyse</button></div>
+</form></div>
+<div class="card"><h3>No instrument file yet?</h3>
+<p class="hint">Make a practice reading from the plate you designed, so the
+whole analysis can be tried before anything is pipetted. It is invented data
+and every file says so on its first line.</p>
+<form method="post" action="{base}/practice">
+<div class="row"><button class="ghost">Make a practice reading</button></div>
 </form></div>
 <h2>Readings saved here</h2>{listing("results")}"""
     else:
@@ -422,6 +439,45 @@ class Handler(BaseHTTPRequestHandler):
         return self._go(self._back(self.path, [headline] + notes
                                    + list(design.notes) + list(design.problems),
                                    "design"))
+
+    def _do_stocks(self, project: Project, fields: dict, files: dict):
+        map_path = project.folder / "design" / "plate_map.csv"
+        if not map_path.exists():
+            raise DesignError("Build a plate layout first: the stocks are "
+                              "worked out from the doses it uses.")
+        plate_map = read_layout(map_path)
+        source = suggest_source_plate(plate_map)
+        out = project.section("plates") / "suggested_source_plate.csv"
+        source.to_csv(out, index=False)
+        _excel(project.section("plates") / "suggested_source_plate.xlsx",
+               {"Source plate": source})
+        compounds = source["Compound"].nunique()
+        project.touch()
+        return self._go(self._back(
+            self.path,
+            [f"Suggested a source plate: {len(source)} wells, {compounds} "
+             f"compound(s), saved as suggested_source_plate.csv.",
+             "Each compound gets a few strengths, because one stock cannot "
+             "cover a whole dose series.",
+             "Check these against the stocks you actually have before using it."],
+            "plates"))
+
+    def _do_practice(self, project: Project, fields: dict, files: dict):
+        map_path = project.folder / "design" / "plate_map.csv"
+        if not map_path.exists():
+            raise DesignError("Build a plate layout first: a practice reading "
+                              "is made from the design.")
+        plate_map = read_layout(map_path)
+        out = project.section("results") / "practice_reading_SIMULATED.csv"
+        write_practice_reading(plate_map, out)
+        project.touch()
+        return self._go(self._back(
+            self.path,
+            ["Made practice_reading_SIMULATED.csv from your design.",
+             "This is invented data, not a measurement. Its first line says so.",
+             "Analyse it with design/plate_map.csv as the plate map to try the "
+             "whole pipeline."],
+            "results"))
 
     def _do_transfer(self, project: Project, fields: dict, files: dict):
         if "source" not in files or "destination" not in files:

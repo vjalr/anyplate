@@ -1307,3 +1307,73 @@ def test_a_percentage_stock_is_read_rather_than_refused():
         or True                                   # NaN != NaN, so just check it runs
     import math
     assert math.isnan(_to_molar(100.0, "%", "", "DMSO well"))
+
+
+# --------------------------------------------------------- practice runs
+
+def _own_design(tmp_path):
+    from anyplate.design import (build_design, understand,
+                                 write_destination_design, write_plate_map)
+    plan, _ = understand(
+        "Drug Alpha from 30 uM, 7 doses, 3-fold, and Drug Beta from 8 uM, "
+        "7 doses, 3-fold. Combine Drug Alpha and Drug Beta 5 by 5. 384-well, "
+        "triplicate, DMSO vehicle and untreated. Add BzCl as a positive control.")
+    design = build_design(plan)
+    write_destination_design(design, tmp_path / "destination_design.csv")
+    write_plate_map(design, tmp_path / "plate_map.csv")
+    return design
+
+
+def test_the_plate_map_names_the_control_compound_not_its_role(tmp_path):
+    from anyplate.layout import read_layout
+    _own_design(tmp_path)
+    plate_map = read_layout(tmp_path / "plate_map.csv")
+    conditions = set(plate_map["condition"].astype(str))
+    assert "BzCl" in conditions          # what to pipette
+    assert "positive" not in conditions  # not what it is for
+
+
+def test_the_plate_map_keeps_which_wells_are_controls(tmp_path):
+    from anyplate.layout import read_layout
+    _own_design(tmp_path)
+    plate_map = read_layout(tmp_path / "plate_map.csv")
+    assert set(plate_map[plate_map["condition"] == "BzCl"]["role"]) == {"positive"}
+    assert "negative" in set(plate_map["role"])
+
+
+def test_a_suggested_source_plate_covers_every_compound(tmp_path):
+    from anyplate.layout import read_layout
+    from anyplate.practice import suggest_source_plate
+    _own_design(tmp_path)
+    source = suggest_source_plate(read_layout(tmp_path / "plate_map.csv"))
+    compounds = set(source["Compound"])
+    assert {"Drug Alpha", "Drug Beta", "BzCl"} <= compounds
+    assert "Drug Alpha + Drug Beta" not in compounds   # not a compound
+    # more than one strength each, or the bottom doses cannot be reached
+    assert source[source["Compound"] == "Drug Alpha"]["Stock conc"].nunique() > 1
+
+
+def test_a_practice_reading_can_be_analysed_end_to_end(tmp_path):
+    from anyplate.fit import fit_dose_response, normalise
+    from anyplate.layout import apply_layout, read_layout
+    from anyplate.practice import write_practice_reading
+    from anyplate.qc import check_all
+    from anyplate.read import read_plate
+    from anyplate.synergy import score_all
+
+    _own_design(tmp_path)
+    plate_map = read_layout(tmp_path / "plate_map.csv")
+    path = write_practice_reading(plate_map, tmp_path / "reading.csv")
+    assert "SIMULATED" in path.read_text(encoding="utf-8").splitlines()[0]
+
+    wells = apply_layout(read_plate(path).data, plate_map)
+    checks = {row["check"]: row for report in check_all(wells)
+              for row in report.as_table().to_dict("records")}
+    assert checks["Z'-factor"]["verdict"] == "pass"   # the bubble must not land
+    assert checks["Z'-factor"]["value"] > 0.5         # in a control well
+
+    wells = normalise(wells)
+    assert len(fit_dose_response(wells)) >= 2
+    results = score_all(wells)
+    assert len(results) == 1
+    assert results[0].score["Bliss"] > 2              # planted synergy is visible

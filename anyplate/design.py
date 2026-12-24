@@ -405,7 +405,13 @@ def build_design(plan: Plan) -> PlateDesign:
                 "compound": control.compound or control.name,
                 "dose": control.dose or "0 uM",
                 "assay_volume": plan.assay_volume,
-                "role": role, "label": control.name,
+                # The label is what gets printed on the plate map and stuck on
+                # the bench, so it must name the compound to pipette. "positive"
+                # tells nobody to reach for BzCl.
+                "role": role,
+                "label": (f"{control.compound} {control.dose}"
+                          if control.compound and control.dose
+                          else control.compound or control.name),
             })
 
     frame = pd.DataFrame(records)
@@ -505,9 +511,25 @@ def write_destination_design(design: PlateDesign, path: str | Path) -> Path:
 
 
 def write_plate_map(design: PlateDesign, path: str | Path) -> Path:
-    """The design drawn as the plate, for printing and sticking on the bench."""
+    """The design drawn as the plate, for printing and sticking on the bench.
+
+    Two grids, not one: the labels, and then which wells are controls. A grid
+    of labels alone loses that "BzCl" is the positive control, and without
+    that the analysis has no floor to normalise against and cannot work out a
+    Z'-factor.
+    """
     path = Path(path)
-    design.as_grid().to_csv(path)
+    labels = design.as_grid("label")
+    roles = design.as_grid("role")
+    lines = ["Plate layout: condition"]
+    lines.append("," + ",".join(str(c) for c in labels.columns))
+    for name, row in labels.iterrows():
+        lines.append(str(name) + "," + ",".join(str(v) for v in row.tolist()))
+    lines += ["", "Plate layout: role"]
+    lines.append("," + ",".join(str(c) for c in roles.columns))
+    for name, row in roles.iterrows():
+        lines.append(str(name) + "," + ",".join(str(v) for v in row.tolist()))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
 
