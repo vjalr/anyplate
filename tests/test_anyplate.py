@@ -1377,3 +1377,74 @@ def test_a_practice_reading_can_be_analysed_end_to_end(tmp_path):
     results = score_all(wells)
     assert len(results) == 1
     assert results[0].score["Bliss"] > 2              # planted synergy is visible
+
+
+# ------------------------------------------ an experiment in loose prose
+
+LOOSE = [
+    "I want to see whether Drug Alpha kills the cells, so a dose range from 30 "
+    "micromolar down, maybe seven points, three-fold steps. Same for Drug Beta "
+    "but start at 8 micromolar. Then cross them to look for synergy. 384 plate, "
+    "three wells each, DMSO and untreated, and BzCl to kill everything.",
+    "Alpha: 30 uM, 7 doses, 1:3. Beta: 8 uM, 7 doses, 1:3. Matrix 5x5. n=3. "
+    "Plate 384. Ctrl: DMSO, untreated, BzCl.",
+    "we need to test two drugs together. drug alpha goes from 30 uM down over "
+    "7 steps and drug beta from 8 uM. put them against each other in a grid. "
+    "include the usual controls.",
+]
+
+
+@pytest.mark.parametrize("text", LOOSE)
+def test_an_experiment_written_in_ordinary_words_is_understood(text):
+    from anyplate.design import build_design, understand
+    plan, notes = understand(text)
+    assert len(plan.series) == 2, [s.compound for s in plan.series]
+    assert len(plan.combinations) == 1
+    assert plan.controls
+    assert notes
+    design = build_design(plan)
+    # it either fits, or says plainly that it does not and which plate would
+    assert design.used > 0 or any("well plate would hold it" in problem
+                                  for problem in design.problems)
+
+
+def test_spelled_out_numbers_and_units_are_read():
+    from anyplate.design import understand
+    plan, _ = understand(
+        "Drug Alpha from thirty micromolar, seven doses, three-fold")
+    series = plan.series[0]
+    assert series.top_dose.replace(" ", "") == "30uM"
+    assert series.doses == 7
+    assert series.dilution == 3.0
+
+
+def test_a_colon_after_the_name_is_fine():
+    from anyplate.design import understand
+    plan, _ = understand("Alpha: 30 uM, 7 doses. Beta: 8 uM, 7 doses.")
+    assert [s.compound for s in plan.series] == ["Alpha", "Beta"]
+
+
+def test_a_plate_size_without_the_word_well_is_read():
+    from anyplate.design import understand
+    for phrase in ("384 plate", "on a 384", "plate 384", "384-well"):
+        plan, _ = understand(f"Alpha from 10 uM, 6 doses. {phrase}.")
+        assert plan.plate == 384, phrase
+
+
+def test_replicates_written_in_the_usual_shorthands():
+    from anyplate.design import understand
+    for phrase, expected in (("n=4", 4), ("in triplicate", 3),
+                             ("3 wells each", 3), ("2 replicates", 2)):
+        plan, _ = understand(f"Alpha from 10 uM, 6 doses, {phrase}.")
+        assert plan.replicates == expected, phrase
+
+
+def test_a_control_named_in_passing_still_reaches_the_plate_map():
+    from anyplate.design import build_design, understand
+    plan, _ = understand(
+        "Drug Alpha from 30 uM, 6 doses. DMSO and untreated, and BzCl to kill "
+        "everything. 384 plate.")
+    design = build_design(plan)
+    labels = set(design.wells["label"].astype(str))
+    assert "BzCl" in labels
+    assert "positive" not in labels

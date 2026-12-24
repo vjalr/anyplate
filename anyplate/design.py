@@ -359,7 +359,11 @@ def build_design(plan: Plan) -> PlateDesign:
             f"The plan needs {needed} wells but only {len(wells)} are available "
             f"on a {plan.plate}-well plate"
             + (" with the edges kept empty" if plan.keep_edges_empty else "")
-            + ". Reduce the doses, the replicates, or use a bigger plate.")
+            + ". "
+            + (f"A {next((size for size in (96, 384, 1536) if size >= needed), 1536)}"
+               "-well plate would hold it. "
+               if needed <= 1536 else "")
+            + "Or reduce the doses or the replicates.")
         return PlateDesign(wells=pd.DataFrame(), plan=plan,
                            problems=problems, notes=notes)
 
@@ -555,8 +559,55 @@ _NOT_A_COMPOUND = {
     "combine", "combo", "synergy", "against", "each", "per", "also", "plus",
     "include", "add", "want", "would", "like", "please", "then", "i", "we",
     "columns", "rows", "concentration", "concentrations", "top", "starting",
-    "start", "run", "screen", "cells", "line", "lines",
+    "start", "run", "screen", "cells", "line", "lines", "but", "same", "down",
+    "maybe", "so", "whether", "kills", "kill", "see", "want", "need", "needs",
+    "cross", "grid", "matrix", "put", "them", "goes", "go", "nothing", "over",
+    "usual", "two", "both", "either", "together", "look", "looking", "first",
+    "second", "next", "then", "this", "that", "these", "those", "its", "their",
 }
+
+
+
+_WORD_NUMBERS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    "sixteen": 16, "twenty": 20, "twentyfour": 24, "thirty": 30,
+}
+_WORD_UNITS = [
+    (r"\bmicro\s*-?\s*molar\b", "uM"), (r"\bnano\s*-?\s*molar\b", "nM"),
+    (r"\bmilli\s*-?\s*molar\b", "mM"), (r"\bpico\s*-?\s*molar\b", "pM"),
+    (r"\bmicro\s*-?\s*mol(?:es)?\b", "uM"), (r"\bmolar\b", "M"),
+    (r"\bper\s*cent\b", "%"), (r"\bpercent\b", "%"),
+    (r"\bmicrolit(?:re|er)s?\b", "ul"), (r"\bnanolit(?:re|er)s?\b", "nl"),
+]
+
+
+def _plain_words(text: str) -> str:
+    """Rewrite the ways people actually write numbers and units.
+
+    "seven points, three-fold, thirty micromolar" has to reach the same place
+    as "7 doses, 3-fold, 30 uM", or the box is a template with extra steps.
+    """
+    out = str(text)
+    for pattern, replacement in _WORD_UNITS:
+        out = re.sub(pattern, replacement, out, flags=re.I)
+    for word, value in sorted(_WORD_NUMBERS.items(), key=lambda kv: -len(kv[0])):
+        # a number word only where a number would make sense, so a compound
+        # called "Ten-O-Six" is not rewritten into nonsense
+        out = re.sub(rf"\b{word}\b(?=\s*(?:-?\s*fold|points?|doses?|steps?|"
+                     rf"concentrations?|dilutions?|replicates?|wells?|uM|nM|mM|pM|M\b|%))",
+                     str(value), out, flags=re.I)
+        out = re.sub(rf"(?<=\bfrom\s)\b{word}\b", str(value), out, flags=re.I)
+        out = re.sub(rf"(?<=\bat\s)\b{word}\b", str(value), out, flags=re.I)
+    out = re.sub(r"\bin\s+triplicate\b", "3 replicates", out, flags=re.I)
+    out = re.sub(r"\bin\s+duplicate\b", "2 replicates", out, flags=re.I)
+    out = re.sub(r"\bn\s*=\s*(\d+)", r"\1 replicates", out, flags=re.I)
+    out = re.sub(r"\b(\d+)\s*wells?\s+each\b", r"\1 replicates", out, flags=re.I)
+    out = re.sub(r"\bx\s*(\d+)\s+each\b", r"\1 replicates", out, flags=re.I)
+    out = re.sub(r"\bctrls?\b", "controls", out, flags=re.I)
+    out = re.sub(r"\busual\s+controls\b", "DMSO vehicle and untreated controls",
+                 out, flags=re.I)
+    return out
 
 
 def _looks_like_compound(text: str) -> bool:
@@ -591,14 +642,17 @@ def understand(text: str) -> tuple[Plan, list[str]]:
     It is deliberately forgiving: a researcher should be able to type the way
     they would describe the experiment to a colleague.
     """
-    said = str(text or "")
+    said = _plain_words(text or "")
     notes: list[str] = []
     plan = Plan()
 
     lowered = said.lower()
 
     # ---- plate size
-    plate_match = re.search(r"\b(1536|384|96|24|12|6)[\s-]*(?:well|w\b)", lowered)
+    plate_match = (re.search(r"\b(1536|384|96|24|12|6)[\s-]*(?:well|w\b)", lowered)
+                   or re.search(r"\b(1536|384|96|24|12|6)[\s-]*plate", lowered)
+                   or re.search(r"plate[\s:-]*(1536|384|96|24|12|6)\b", lowered)
+                   or re.search(r"\bon\s+(?:a\s+)?(1536|384|96)\b", lowered))
     if plate_match:
         plan.plate = int(plate_match.group(1))
         notes.append(f"Plate: {plan.plate}-well, because you said so.")
@@ -669,7 +723,7 @@ def understand(text: str) -> tuple[Plan, list[str]]:
     # At most three words before the dose, so a sentence like "I want to screen
     # Drug X at 10 uM" yields "Drug X" rather than the whole clause.
     series_pattern = re.compile(
-        r"(?P<name>[A-Za-z][\w'\-]*(?:\s+[A-Za-z0-9][\w'\-]*){0,2})\s*"
+        r"(?P<name>[A-Za-z][\w'\-]*(?:\s+[A-Za-z0-9][\w'\-]*){0,2})\s*:?\s*"
         r"(?:from|at|starting(?:\s+at)?|top(?:\s+dose)?(?:\s+of)?|,)?\s*"
         r"(?<![\d.])(?P<dose>\d*\.?\d+)\s*(?P<unit>[munpfµμ]?[mM]|%)\b",
         re.I)
@@ -713,6 +767,63 @@ def understand(text: str) -> tuple[Plan, list[str]]:
                   f"{dilution:g}-fold" + ("" if fold else " (assumed)")]
         notes.append(f"{name}: {', '.join(detail)}.")
 
+    # ---- a compound can be named well before its dose: "Drug Alpha kills the
+    # cells, so a dose range from 30 uM". Find the names first, then the
+    # nearest dose after each, without crossing into the next name.
+    named = list(re.finditer(
+        r"\b(?:drugs?|compounds?|cmpds?|cpds?|molecules?|inhibitors?)\s+"
+        r"(?P<name>[A-Z][\w'\-]{0,24}|[A-Za-z][\w'\-]{0,24})\b", said, re.I))
+    for position, match in enumerate(named):
+        full = f"{match.group(0).split()[0].rstrip('s')} {match.group('name')}"
+        full = re.sub(r"^(drug|compound|cmpd|cpd|molecule|inhibitor)",
+                      lambda m: m.group(1).capitalize(), full, flags=re.I)
+        tail = match.group("name").lower()
+        if tail in _NOT_A_COMPOUND or full.lower() in seen:
+            continue
+        # "Beta" and "Drug Beta" are one compound. Keep the fuller name, so
+        # the plate map does not end up with "Beta" beside "Drug Alpha".
+        already = next((one for one in plan.series
+                        if one.compound.lower().split()[-1] == tail), None)
+        if already is not None:
+            if len(full) > len(already.compound):
+                notes = [note.replace(already.compound, full) for note in notes]
+                already.compound = full
+                seen.add(full.lower())
+            continue
+        stop = (named[position + 1].start() if position + 1 < len(named)
+                else len(said))
+        window = said[match.end():min(stop, match.end() + 200)]
+        dose_here = re.search(
+            r"(?<![\d.])(?P<dose>\d*\.?\d+)\s*(?P<unit>[munpfµμ]?[mM]|%)\b",
+            window)
+        if not dose_here:
+            continue
+        after = window[dose_here.end():dose_here.end() + 160]
+        points = re.search(
+            r"(\d+)\s*(?:[a-z-]+\s+)?(?:dose|point|concentration|step|dilution)",
+            (said[max(0, match.start() - 90):match.start()] + " " + after).lower())
+        doses_n = int(points.group(1)) if points else 8
+        fold = re.search(r"(\d+(?:\.\d+)?)\s*[-\s]?fold|1\s*[:/]\s*(\d+(?:\.\d+)?)",
+                         after.lower())
+        word_fold = re.search(r"\b(half|two|three|four|five|ten)[\s-]?fold",
+                              after.lower())
+        if fold:
+            dilution = float(fold.group(1) or fold.group(2))
+        elif word_fold:
+            dilution = _FOLD_WORDS[word_fold.group(1)]
+        else:
+            dilution = 3.0
+        seen.add(full.lower())
+        plan.series.append(Series(
+            compound=full,
+            top_dose=f"{dose_here.group('dose')} {dose_here.group('unit')}",
+            dilution=dilution, doses=doses_n))
+        notes.append(f"{full}: top {dose_here.group('dose')} "
+                     f"{dose_here.group('unit')}, {doses_n} doses"
+                     + ("" if points else " (assumed)")
+                     + f", {dilution:g}-fold" + ("" if fold or word_fold
+                                                 else " (assumed)") + ".")
+
     # ---- combinations: "combine A and B 6x6", "A + B in a 6 x 6 matrix"
     # People write "combine X and Y" when the series are "Drug X" and "Drug Y",
     # so the last word of a name is an alias for it, where that is unambiguous.
@@ -751,6 +862,19 @@ def understand(text: str) -> tuple[Plan, list[str]]:
             notes.append(f"{first} x {second}: {rows} by {columns} matrix"
                          + ("." if size else ", size assumed."))
 
+    if (not plan.combinations and len(plan.series) == 2
+            and re.search(r"\b(cross|matri\w*|synerg\w*|combin\w*|combo|"
+                          r"together|grid|checkerboard)\b", lowered)):
+        size = re.search(r"(\d+)\s*(?:x|×|by)\s*(\d+)", lowered)
+        rows, columns = ((int(size.group(1)), int(size.group(2)))
+                         if size else (6, 6))
+        first, second = plan.series[0].compound, plan.series[1].compound
+        plan.combinations.append(Combination(first=first, second=second,
+                                             rows=rows, columns=columns))
+        notes.append(f"{first} x {second}: {rows} by {columns} matrix, taken "
+                     "from the only two compounds you named"
+                     + ("." if size else ", size assumed."))
+
     # ---- controls
     for word, role in _CONTROL_WORDS.items():
         if re.search(rf"\b{re.escape(word)}\b", lowered):
@@ -762,8 +886,18 @@ def understand(text: str) -> tuple[Plan, list[str]]:
                               lowered) or re.search(
                 rf"{re.escape(word)}[^.]{{0,24}}?(\d+)\s*wells?", lowered)
             wells = int(count.group(1)) if count else max(8, plan.replicates * 4)
-            plan.controls.append(Control(name=role, wells=wells))
-            notes.append(f"Control '{role}': {wells} wells"
+            # Keep the compound when the word names one. "BzCl" must reach the
+            # plate map as BzCl; "positive" tells nobody what to pipette.
+            generic = {"vehicle", "untreated", "positive", "negative", "blank",
+                       "media", "medium", "control", "dmso"}
+            actual = re.search(rf"\b{re.escape(word)}\b", said, re.I)
+            compound = (actual.group(0) if actual and word not in generic
+                        else ("DMSO" if word == "dmso" else None))
+            plan.controls.append(Control(name=role, wells=wells,
+                                         compound=compound))
+            notes.append(f"Control '{compound or role}'"
+                         + (f" used as the {role} control" if compound else "")
+                         + f": {wells} wells"
                          + ("." if count else ", count assumed."))
     if not plan.controls:
         plan.controls.append(Control(name="vehicle", wells=max(8, plan.replicates * 4)))

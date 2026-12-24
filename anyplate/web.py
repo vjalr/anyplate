@@ -194,10 +194,12 @@ def _project_page(project: Project, tab: str, message: str = "") -> bytes:
     if tab == "design":
         inner = f"""
 <div class="card"><h3>Describe the experiment</h3>
-<p class="hint">Type it the way you would tell a colleague. It will say what it
-understood and what it had to assume, before anything is built.</p>
+<p class="hint">Write it however you like. Full sentences, shorthand, a list,
+spelled-out numbers, whatever comes out. There is no format to learn, and it
+will tell you what it understood and what it had to assume before anything is
+built. If it reads something wrong, say that bit differently and build again.</p>
 <form method="post" action="{base}/design">
-<textarea name="text" placeholder="Test Compound A from 40 uM, 8 doses, 3-fold dilution, and Compound B from 10 uM. Combine A and B in a 6 by 6 matrix. 384-well plate, triplicate, DMSO vehicle and untreated controls, keep the outer wells empty."></textarea>
+<textarea name="text" placeholder="I want to see whether Drug Alpha kills the cells, so a dose range from 30 micromolar down, maybe seven points, three-fold steps. Same for Drug Beta but start at 8. Then cross them to look for synergy. 384 plate, three wells each, DMSO and untreated, and BzCl to kill everything."></textarea>
 <div class="row" style="margin-top:12px"><button>Build the plate layout</button></div>
 </form></div>
 <h2>Files in this section</h2>{listing("design")}"""
