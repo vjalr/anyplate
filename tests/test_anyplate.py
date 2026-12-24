@@ -1105,3 +1105,101 @@ def test_the_demo_combination_plate_scores_the_synergy_it_was_built_with(tmp_pat
     # built with COMBO_SYNERGY of Bliss synergy; allow for noise and clipping
     assert abs(scored.score["Bliss"] - COMBO_SYNERGY * 100) < 5
     assert all(scored.score[model] > 0 for model in ("HSA", "Bliss", "Loewe", "ZIP"))
+
+
+# --------------------------------------------------------------- projects
+
+def test_a_project_is_a_folder_that_survives(tmp_path):
+    from anyplate.projects import SECTIONS, Workspace
+    shop = Workspace(home=tmp_path / "home")
+    made = shop.create("Resistance screen", note="two drugs")
+    assert made.folder.is_dir()
+    for section in SECTIONS:
+        assert (made.folder / section).is_dir()
+    # a second workspace over the same folder finds it again
+    assert [p.name for p in Workspace(home=tmp_path / "home").list()] == \
+        ["Resistance screen"]
+    assert Workspace(home=tmp_path / "home").open("Resistance screen").note == "two drugs"
+
+
+def test_two_projects_cannot_share_a_name(tmp_path):
+    from anyplate.projects import ProjectError, Workspace
+    shop = Workspace(home=tmp_path)
+    shop.create("Screen")
+    with pytest.raises(ProjectError, match="already exists"):
+        shop.create("Screen")
+
+
+def test_saving_a_file_twice_keeps_both(tmp_path):
+    from anyplate.projects import Workspace
+    project = Workspace(home=tmp_path).create("Screen")
+    first = project.put("results", "plate.csv", b"a")
+    second = project.put("results", "plate.csv", b"b")
+    assert first != second
+    assert first.read_bytes() == b"a" and second.read_bytes() == b"b"
+
+
+def test_a_project_name_with_slashes_cannot_escape_its_folder(tmp_path):
+    from anyplate.projects import Workspace
+    shop = Workspace(home=tmp_path)
+    made = shop.create("../../etc/passwd")
+    assert shop.home.resolve() in made.folder.resolve().parents
+
+
+# ------------------------------------------------- experiments in words
+
+def test_free_text_becomes_a_plate_plan():
+    from anyplate.design import understand
+    plan, notes = understand(
+        "Test Compound A from 40 uM, 8 doses, 2-fold dilution, and Compound B "
+        "from 10 uM. Combine Compound A and Compound B in a 6 by 6 matrix. "
+        "384-well plate, triplicate, DMSO vehicle, keep the outer wells empty.")
+    assert plan.plate == 384
+    assert plan.replicates == 3
+    assert plan.keep_edges_empty is True
+    assert [s.compound for s in plan.series] == ["Compound A", "Compound B"]
+    assert plan.series[0].doses == 8 and plan.series[0].dilution == 2
+    assert len(plan.combinations) == 1
+    assert (plan.combinations[0].rows, plan.combinations[0].columns) == (6, 6)
+    assert any("assumed" not in note for note in notes)
+
+
+def test_free_text_says_what_it_assumed():
+    from anyplate.design import understand
+    _, notes = understand("Compound A at 10 uM")
+    joined = " ".join(notes)
+    assert "assumed" in joined
+    assert "control" in joined.lower()
+
+
+def test_a_dose_is_not_split_out_of_a_bigger_number():
+    from anyplate.design import understand
+    plan, _ = understand("Cisplatin 100 uM, 6 doses")
+    assert plan.series[0].compound == "Cisplatin"
+    assert plan.series[0].top_dose.startswith("100")
+
+
+def test_one_compounds_settings_do_not_leak_to_the_next():
+    from anyplate.design import understand
+    plan, _ = understand("Paclitaxel 1 uM 10 doses half-log, Cisplatin 100 uM")
+    first, second = plan.series
+    assert first.doses == 10
+    assert second.doses == 8          # its own default, not Paclitaxel's 10
+
+
+def test_free_text_with_no_compound_says_so():
+    from anyplate.design import DesignError, understand
+    with pytest.raises(DesignError, match="No compound and concentration"):
+        understand("I would like to run a plate next week please")
+
+
+def test_a_free_text_plan_builds_a_real_layout():
+    from anyplate.design import build_design, understand
+    plan, _ = understand(
+        "Compound A from 40 uM, 8 doses, 3-fold, and Compound B from 10 uM, "
+        "8 doses, 3-fold. Combine Compound A and Compound B 4 by 4. "
+        "384-well, duplicate, DMSO.")
+    design = build_design(plan)
+    assert design.used > 0
+    labels = set(design.wells["label"])
+    assert any("+" in str(one) for one in labels)

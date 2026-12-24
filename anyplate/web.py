@@ -1,159 +1,117 @@
-"""A window you drag files onto, for people who do not use a terminal.
+"""The anyplate app: a local page with projects that stay put.
 
-`anyplate app` starts a small server on this computer and opens a page in the
-browser. Drag the file the instrument gave you onto it, drag the plate map
-next to it, press Analyse, and the report appears.
-
-Nothing is uploaded. The server listens only on this machine, the files are
-read from where they already are, and the whole thing stops when you close
-the terminal window. It is a local program that happens to use a browser for
-its buttons, not a website.
+Runs on this computer only. Nothing is uploaded, and every project is an
+ordinary folder you can open in Finder or Explorer.
 """
 
 from __future__ import annotations
 
 import html
+import io
 import json
-import tempfile
 import threading
+import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
+
+import pandas as pd
 
 from . import __version__
-from .fit import fit_dose_response, normalise
+from .design import (DesignError, build_design, understand,
+                     write_destination_design, write_plate_map)
+from .fit import compare_readouts, fit_dose_response, normalise
 from .layout import apply_layout, read_layout
+from .projects import SECTIONS, Project, ProjectError, Workspace
 from .qc import check_all
 from .read import PlateReadError, read_plate
 from .report import write_report
-from .synergy import score_all
+from .synergy import score_all, sensitivity_table
+from .transfer import (TransferError, plan_transfers,
+                       read_destination_design, read_source_plate)
 
-PAGE = """<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>anyplate</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<style>
- :root{--paper:#FBF9F5;--ink:#24211D;--muted:#7A736A;--line:#E3DDD3;
-       --terra:#8A4F33;--green:#4E6B5F;--amber:#B07C2A;--red:#A8453A}
+STYLE = """
+ :root{--paper:#FBF9F5;--ink:#1F2421;--muted:#6E736D;--line:#E4E0D7;
+       --accent:#2F5D50;--warm:#8A4F33;--ok:#2F5D50;--warn:#9A6B1E}
  *{box-sizing:border-box}
- body{background:var(--paper);color:var(--ink);margin:0;
-      font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
- main{max-width:860px;margin:0 auto;padding:48px 24px 80px}
- h1{font-size:30px;margin:0 0 4px} .sub{color:var(--muted);margin:0 0 36px}
- .drops{display:grid;grid-template-columns:1fr 1fr;gap:18px}
- @media(max-width:700px){.drops{grid-template-columns:1fr}}
- .drop{border:2px dashed var(--line);border-radius:14px;padding:28px 20px;text-align:center;
-       background:#fff;cursor:pointer;transition:.15s}
- .drop:hover{border-color:var(--terra)}
- .drop.over{border-color:var(--terra);background:#FBF2EC}
- .drop.has{border-style:solid;border-color:var(--green);background:#F2F7F3}
- .drop h2{font-size:16px;margin:0 0 6px} .drop p{color:var(--muted);font-size:13px;margin:0}
- .drop .name{color:var(--green);font-weight:600;font-size:14px;word-break:break-all}
- .opts{margin:26px 0 0;padding:18px 20px;border:1px solid var(--line);border-radius:12px;background:#fff}
- .opts label{display:flex;gap:10px;align-items:flex-start;cursor:pointer;font-size:14px}
- .opts small{color:var(--muted);display:block}
- button{margin-top:22px;width:100%;padding:16px;border:0;border-radius:12px;background:var(--terra);
-        color:#fff;font:600 17px/1 inherit;cursor:pointer}
- button:disabled{background:#D6CFC5;cursor:not-allowed}
- #msg{margin-top:20px;padding:16px 18px;border-radius:12px;display:none;font-size:15px}
- #msg.err{display:block;background:#FBEBEA;color:var(--red);border:1px solid #EBD3D1}
- #msg.ok{display:block;background:#EFF4F0;color:var(--green);border:1px solid #D7E3DA}
- #msg.busy{display:block;background:#FFF;color:var(--muted);border:1px solid var(--line)}
- iframe{width:100%;height:78vh;border:1px solid var(--line);border-radius:12px;
-        margin-top:26px;background:#fff;display:none}
- .foot{margin-top:40px;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:16px}
- input[type=file]{display:none}
-</style></head><body><main>
-<h1>anyplate</h1>
-<p class="sub">Drag your files on. Everything stays on this computer.</p>
+ body{margin:0;background:var(--paper);color:var(--ink);
+   font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+ a{color:var(--accent)}
+ .bar{border-bottom:1px solid var(--line);background:#fff}
+ .bar .in{max-width:1000px;margin:0 auto;padding:14px 24px;display:flex;
+   align-items:center;gap:14px;flex-wrap:wrap}
+ .bar strong{font-size:17px}
+ .bar .crumb{color:var(--muted)}
+ .wrap{max-width:1000px;margin:0 auto;padding:26px 24px 70px}
+ h1{font-size:25px;margin:0 0 4px} h2{font-size:17px;margin:30px 0 10px;
+   border-bottom:1px solid var(--line);padding-bottom:6px}
+ .sub{color:var(--muted);margin:0 0 20px}
+ .card{background:#fff;border:1px solid var(--line);border-radius:12px;
+   padding:18px;margin-bottom:14px}
+ .card h3{margin:0 0 4px;font-size:16px}
+ .card p.hint{color:var(--muted);font-size:13.5px;margin:0 0 12px}
+ label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+ input[type=text],textarea,select{width:100%;padding:10px 12px;font:inherit;
+   border:1px solid var(--line);border-radius:8px;background:var(--paper);
+   color:var(--ink)}
+ textarea{min-height:130px;resize:vertical;line-height:1.55}
+ input[type=file]{font:inherit;font-size:13.5px}
+ button{font:inherit;cursor:pointer;background:var(--accent);color:#fff;border:0;
+   padding:10px 18px;border-radius:8px;font-weight:600}
+ button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);
+   font-weight:500}
+ button.danger{background:transparent;color:var(--warm);border:1px solid var(--line);
+   font-weight:500}
+ .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+ table{border-collapse:collapse;width:100%;font-size:14px}
+ th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);
+   vertical-align:top}
+ th{color:var(--muted);font-size:11.5px;text-transform:uppercase;letter-spacing:.05em}
+ .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 18px}
+ .tabs a{padding:8px 14px;border:1px solid var(--line);border-radius:999px;
+   text-decoration:none;color:var(--ink);font-size:14px;background:#fff}
+ .tabs a.on{background:var(--accent);border-color:var(--accent);color:#fff}
+ .note{background:#fff;border:1px solid var(--line);border-left:3px solid var(--accent);
+   border-radius:8px;padding:12px 14px;margin:12px 0;font-size:14px}
+ .note.bad{border-left-color:var(--warm)}
+ .note ul{margin:6px 0 0;padding-left:18px}
+ .files li{margin-bottom:5px}
+ .pill{display:inline-block;background:var(--paper);border:1px solid var(--line);
+   border-radius:999px;padding:2px 9px;font-size:12px;color:var(--muted)}
+ footer{color:var(--muted);font-size:13px;border-top:1px solid var(--line);
+   margin-top:36px;padding-top:14px}
+ iframe{width:100%;height:78vh;border:1px solid var(--line);border-radius:10px;
+   background:#fff}
+"""
 
-<div class="drops">
-  <div class="drop" id="dataDrop">
-    <h2>1. The reading</h2>
-    <p id="dataHint">Whatever the plate reader exported.<br>CSV, TXT, TSV or Excel.</p>
-    <input type="file" id="dataFile" accept=".csv,.txt,.tsv,.xlsx,.xls,.xlsm">
-  </div>
-  <div class="drop" id="mapDrop">
-    <h2>2. The plate map <span style="color:var(--muted);font-weight:400">(optional)</span></h2>
-    <p id="mapHint">What was in each well.<br>Without it, only the checks run.</p>
-    <input type="file" id="mapFile" accept=".csv,.txt,.tsv,.xlsx,.xls,.xlsm">
-  </div>
-</div>
+TABS = (("design", "Design the plate"), ("plates", "Source and destination"),
+        ("transfers", "Transfer list"), ("results", "Results"),
+        ("analysis", "Analysis"))
 
-<div class="opts">
-  <label><input type="checkbox" id="excl">
-    <span>Leave flagged wells out of the curves
-      <small>Off by default. Look at the warnings first, then decide.</small></span></label>
-</div>
 
-<button id="go" disabled>Analyse</button>
-<div id="msg"></div>
-<iframe id="out" title="Report"></iframe>
+def _page(title: str, body: str, crumb: str = "") -> bytes:
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)} - anyplate</title><style>{STYLE}</style></head><body>
+<div class="bar"><div class="in"><strong>anyplate</strong>
+<span class="crumb">{crumb}</span>
+<span style="margin-left:auto"><a href="/">All projects</a></span></div></div>
+<div class="wrap">{body}
+<footer>anyplate {html.escape(__version__)} &middot; running on this computer.
+Nothing is uploaded. Your projects are folders you can open yourself.</footer>
+</div></body></html>""".encode("utf-8")
 
-<p class="foot">anyplate VERSION &middot; running on this computer.
-Close the Terminal window to stop it.</p>
-</main>
-<script>
-const picked = {data:null, map:null};
 
-function wire(kind, dropId, inputId, hintId){
-  const drop = document.getElementById(dropId);
-  const input = document.getElementById(inputId);
-  const hint = document.getElementById(hintId);
-  drop.onclick = () => input.click();
-  input.onchange = () => input.files[0] && take(input.files[0]);
-  ['dragenter','dragover'].forEach(e => drop.addEventListener(e, ev => {
-    ev.preventDefault(); drop.classList.add('over');
-  }));
-  ['dragleave','drop'].forEach(e => drop.addEventListener(e, ev => {
-    ev.preventDefault(); drop.classList.remove('over');
-  }));
-  drop.addEventListener('drop', ev => {
-    const f = ev.dataTransfer.files[0]; if (f) take(f);
-  });
-  function take(file){
-    picked[kind] = file;
-    drop.classList.add('has');
-    hint.innerHTML = '<span class="name">' + file.name + '</span>';
-    document.getElementById('go').disabled = !picked.data;
-  }
-}
-wire('data','dataDrop','dataFile','dataHint');
-wire('map','mapDrop','mapFile','mapHint');
-
-document.getElementById('go').onclick = async () => {
-  const msg = document.getElementById('msg');
-  const out = document.getElementById('out');
-  const go = document.getElementById('go');
-  go.disabled = true; out.style.display = 'none';
-  msg.className = 'busy'; msg.textContent = 'Reading the file and fitting curves...';
-
-  const body = new FormData();
-  body.append('data', picked.data);
-  if (picked.map) body.append('map', picked.map);
-  body.append('exclude', document.getElementById('excl').checked ? '1' : '0');
-
-  try {
-    const res = await fetch('/analyse', {method:'POST', body});
-    const got = await res.json();
-    if (!got.ok) { msg.className='err'; msg.textContent = got.error; }
-    else {
-      msg.className = 'ok';
-      msg.innerHTML = got.summary +
-        ' &nbsp;<a href="' + got.report + '" download="anyplate_report.html">Download the report</a>';
-      out.src = got.report; out.style.display = 'block';
-      out.scrollIntoView({behavior:'smooth', block:'start'});
-    }
-  } catch (e) {
-    msg.className='err'; msg.textContent = 'Something went wrong: ' + e;
-  }
-  go.disabled = false;
-};
-</script></body></html>"""
+def _note(text: str, items: list[str] | None = None, bad: bool = False) -> str:
+    inner = html.escape(text)
+    if items:
+        inner += "<ul>" + "".join(f"<li>{html.escape(i)}</li>" for i in items) + "</ul>"
+    return f'<div class="note{" bad" if bad else ""}">{inner}</div>'
 
 
 def _part_files(body: bytes, boundary: bytes):
-    """Pull the uploaded files out of a multipart form, without extra libraries."""
+    """Pull fields and files out of a multipart form, without extra libraries."""
     fields, files = {}, {}
     for chunk in body.split(b"--" + boundary):
         if b"\r\n\r\n" not in chunk:
@@ -173,10 +131,139 @@ def _part_files(body: bytes, boundary: bytes):
     return fields, files
 
 
-class Handler(BaseHTTPRequestHandler):
-    workspace: Path = Path(tempfile.gettempdir())
+# ----------------------------------------------------------------- pages
 
-    def log_message(self, *args):          # keep the terminal quiet
+def _projects_page(shop: Workspace, message: str = "") -> bytes:
+    projects = shop.list()
+    rows = ""
+    for one in projects:
+        counts = one.summary()
+        pills = " ".join(f'<span class="pill">{n} {s}</span>'
+                         for s, n in counts.items() if n)
+        rows += (f'<tr><td><a href="/p/{quote(one.name)}"><strong>'
+                 f'{html.escape(one.name)}</strong></a><br>{pills or ""}</td>'
+                 f'<td>{html.escape((one.changed or "")[:16].replace("T", " "))}</td>'
+                 f'<td><form method="post" action="/delete" '
+                 f'onsubmit="return confirm('
+                 f'&quot;Delete {html.escape(one.name)} and everything in it? '
+                 f'This cannot be undone.&quot;)">'
+                 f'<input type="hidden" name="name" value="{html.escape(one.name)}">'
+                 f'<button class="danger">Delete</button></form></td></tr>')
+
+    table = (f'<table><tr><th>Project</th><th>Last changed</th><th></th></tr>'
+             f'{rows}</table>' if rows else
+             '<p class="sub">No projects yet. Make the first one below.</p>')
+
+    body = f"""<h1>Your projects</h1>
+<p class="sub">Each one is a folder in {html.escape(str(shop.home))}, kept between
+sessions. Open it in Finder whenever you like.</p>
+{message}
+{table}
+<div class="card"><h3>Start a new project</h3>
+<p class="hint">Name it after the experiment, the way you would name a folder.</p>
+<form method="post" action="/new">
+ <label for="name">Name</label>
+ <input type="text" id="name" name="name" placeholder="Resistance screen, plate 1" required>
+ <label for="note">What is it for (optional)</label>
+ <input type="text" id="note" name="note" placeholder="Two drugs, 6 by 6 matrix, 384-well">
+ <div class="row" style="margin-top:14px"><button>Create</button></div>
+</form></div>"""
+    return _page("Projects", body)
+
+
+def _project_page(project: Project, tab: str, message: str = "") -> bytes:
+    tabs = "".join(
+        f'<a class="{"on" if key == tab else ""}" '
+        f'href="/p/{quote(project.name)}?tab={key}">{html.escape(label)}</a>'
+        for key, label in TABS)
+
+    def listing(section: str) -> str:
+        files = project.files(section)
+        if not files:
+            return '<p class="hint">Nothing here yet.</p>'
+        items = "".join(
+            f'<li><a href="/p/{quote(project.name)}/file?path='
+            f'{quote(str(f.relative_to(project.folder)))}">'
+            f'{html.escape(f.name)}</a> '
+            f'<span class="pill">{f.stat().st_size:,} bytes</span></li>'
+            for f in files)
+        return f'<ul class="files">{items}</ul>'
+
+    base = f"/p/{quote(project.name)}"
+    if tab == "design":
+        inner = f"""
+<div class="card"><h3>Describe the experiment</h3>
+<p class="hint">Type it the way you would tell a colleague. It will say what it
+understood and what it had to assume, before anything is built.</p>
+<form method="post" action="{base}/design">
+<textarea name="text" placeholder="Test Compound A from 40 uM, 8 doses, 3-fold dilution, and Compound B from 10 uM. Combine A and B in a 6 by 6 matrix. 384-well plate, triplicate, DMSO vehicle and untreated controls, keep the outer wells empty."></textarea>
+<div class="row" style="margin-top:12px"><button>Build the plate layout</button></div>
+</form></div>
+<h2>Files in this section</h2>{listing("design")}"""
+    elif tab == "plates":
+        inner = f"""
+<div class="card"><h3>Upload a plate design</h3>
+<p class="hint">Your own source or destination plate, if you already have one.
+A destination design built here is already saved under Design.</p>
+<form method="post" action="{base}/upload" enctype="multipart/form-data">
+<input type="hidden" name="section" value="plates">
+<label>File</label><input type="file" name="file" required>
+<div class="row" style="margin-top:12px"><button>Save it</button></div>
+</form></div>
+<h2>Files in this section</h2>{listing("plates")}"""
+    elif tab == "transfers":
+        inner = f"""
+<div class="card"><h3>Make a dispenser transfer list</h3>
+<p class="hint">Volumes in nanolitres, rounded to whole 2.5 nL drops. It checks
+that every dose can actually be reached from the source plate and says which
+cannot, rather than quietly delivering nothing.</p>
+<form method="post" action="{base}/transfer" enctype="multipart/form-data">
+<label>Source plate (what is in each source well)</label>
+<input type="file" name="source" required>
+<label>Destination design (what each well should receive)</label>
+<input type="file" name="destination" required>
+<div class="row" style="margin-top:12px"><button>Build the transfer list</button></div>
+</form></div>
+<h2>Files in this section</h2>{listing("transfers")}"""
+    elif tab == "results":
+        inner = f"""
+<div class="card"><h3>Analyse a plate reading</h3>
+<p class="hint">Whatever the reader exported: CTG, CTX, luminescence,
+absorbance, one file or two readouts in one. The plate map is what was in each
+well; without it only the quality checks can run.</p>
+<form method="post" action="{base}/analyse" enctype="multipart/form-data">
+<label>The reading</label><input type="file" name="data" required>
+<label>The plate map (optional, but needed for curves and synergy)</label>
+<input type="file" name="map">
+<label><input type="checkbox" name="exclude" value="1" style="width:auto">
+ Leave flagged wells out of the curves</label>
+<div class="row" style="margin-top:12px"><button>Analyse</button></div>
+</form></div>
+<h2>Readings saved here</h2>{listing("results")}"""
+    else:
+        reports = [f for f in project.files("analysis") if f.name.endswith(".html")]
+        viewer = ""
+        if reports:
+            newest = reports[0].relative_to(project.folder)
+            viewer = (f'<h2>Latest report</h2>'
+                      f'<iframe src="{base}/file?path={quote(str(newest))}"></iframe>')
+        inner = f"{viewer}<h2>Every file from the analysis</h2>{listing('analysis')}"
+
+    body = f"""<h1>{html.escape(project.name)}</h1>
+<p class="sub">{html.escape(project.note or "")}
+{"&middot; " if project.note else ""}{html.escape(str(project.folder))}</p>
+<div class="tabs">{tabs}</div>
+{message}
+{inner}"""
+    return _page(project.name, body, crumb=html.escape(project.name))
+
+
+# --------------------------------------------------------------- handler
+
+class Handler(BaseHTTPRequestHandler):
+    shop: Workspace = None            # set in serve()
+
+    def log_message(self, *args):     # keep the terminal quiet
         pass
 
     def _send(self, code: int, body: bytes, kind: str) -> None:
@@ -187,54 +274,160 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
-        path = urlparse(self.path).path
-        if path in ("/", "/index.html"):
-            page = PAGE.replace("VERSION", html.escape(__version__))
-            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+    def _go(self, where: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", where)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
-        if path.startswith("/report/"):
-            wanted = (self.workspace / path[len("/report/"):]).resolve()
-            if self.workspace.resolve() in wanted.parents and wanted.is_file():
-                return self._send(200, wanted.read_bytes(), "text/html; charset=utf-8")
+    def _project(self, name: str) -> Project:
+        return self.shop.open(unquote(name))
+
+    # ------------------------------------------------------------ GET
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path, query = parsed.path, parse_qs(parsed.query)
+        try:
+            if path in ("/", "/index.html"):
+                flash = query.get("m", [""])[0]
+                return self._send(200, _projects_page(
+                    self.shop, _note(flash) if flash else ""), "text/html; charset=utf-8")
+
+            if path.startswith("/p/"):
+                rest = path[3:]
+                name, _, action = rest.partition("/")
+                project = self._project(name)
+
+                if action == "file":
+                    wanted = (project.folder / unquote(
+                        query.get("path", [""])[0])).resolve()
+                    if project.folder.resolve() not in wanted.parents or not wanted.is_file():
+                        return self._send(404, b"Not found", "text/plain")
+                    kind = ("text/html; charset=utf-8" if wanted.suffix == ".html"
+                            else "text/csv; charset=utf-8" if wanted.suffix == ".csv"
+                            else "image/png" if wanted.suffix == ".png"
+                            else "application/octet-stream")
+                    return self._send(200, wanted.read_bytes(), kind)
+
+                tab = query.get("tab", ["design"])[0]
+                flash = query.get("m", [""])[0]
+                bad = query.get("bad", [""])[0] == "1"
+                return self._send(200, _project_page(
+                    project, tab if tab in dict(TABS) else "design",
+                    _note(flash, bad=bad) if flash else ""),
+                    "text/html; charset=utf-8")
+        except ProjectError as problem:
+            return self._send(404, _page("Not found", _note(str(problem), bad=True)),
+                              "text/html; charset=utf-8")
         self._send(404, b"Not found", "text/plain")
 
+    # ------------------------------------------------------------ POST
     def do_POST(self):
-        if urlparse(self.path).path != "/analyse":
-            return self._send(404, b"Not found", "text/plain")
-
+        parsed = urlparse(self.path)
+        path = parsed.path
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length) if length else b""
         kind = self.headers.get("Content-Type", "")
-        if "boundary=" not in kind:
-            return self._json({"ok": False, "error": "The form did not arrive properly."})
-        boundary = kind.split("boundary=", 1)[1].strip('"').encode()
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        fields, files = _part_files(body, boundary)
+        if kind.startswith("multipart/form-data") and "boundary=" in kind:
+            fields, files = _part_files(raw, kind.split("boundary=", 1)[1]
+                                        .strip('"').encode())
+        else:
+            flat = parse_qs(raw.decode("utf-8", "replace"))
+            fields = {k: v[0] for k, v in flat.items()}
+            files = {}
 
-        if "data" not in files:
-            return self._json({"ok": False, "error": "No reading file was given."})
-
-        folder = Path(tempfile.mkdtemp(prefix="anyplate_", dir=self.workspace))
         try:
-            answer = self._analyse(folder, files, fields.get("exclude") == "1")
-        except PlateReadError as error:
-            answer = {"ok": False, "error": str(error)}
-        except Exception as error:                              # noqa: BLE001
-            answer = {"ok": False,
-                      "error": f"{type(error).__name__}: {error}"}
-        self._json(answer)
+            if path == "/new":
+                project = self.shop.create(fields.get("name", ""),
+                                           fields.get("note", ""))
+                return self._go(f"/p/{quote(project.name)}?tab=design")
+            if path == "/delete":
+                self.shop.delete(fields.get("name", ""))
+                return self._go("/?m=" + quote("Project deleted."))
 
-    def _analyse(self, folder: Path, files: dict, exclude: bool) -> dict:
-        name, raw = files["data"]
-        data_path = folder / Path(name).name
-        data_path.write_bytes(raw)
+            if path.startswith("/p/"):
+                name, _, action = path[3:].partition("/")
+                project = self._project(name)
+                handler = getattr(self, f"_do_{action}", None)
+                if handler is None:
+                    return self._send(404, b"Not found", "text/plain")
+                return handler(project, fields, files)
+        except (ProjectError, DesignError, PlateReadError, TransferError) as problem:
+            return self._go(self._back(path, str(problem), bad=True))
+        except Exception as problem:                      # never 500 at the user
+            traceback.print_exc()
+            return self._go(self._back(path, f"Something went wrong: {problem}",
+                                       bad=True))
+        self._send(404, b"Not found", "text/plain")
 
+    def _back(self, path: str, message: str, tab: str = "design",
+              bad: bool = False) -> str:
+        name = path[3:].partition("/")[0] if path.startswith("/p/") else ""
+        if not name:
+            return "/?m=" + quote(message)
+        return (f"/p/{name}?tab={tab}&m={quote(message[:400])}"
+                + ("&bad=1" if bad else ""))
+
+    # ------------------------------------------------------- the actions
+    def _do_upload(self, project: Project, fields: dict, files: dict):
+        section = fields.get("section", "plates")
+        if section not in SECTIONS or "file" not in files:
+            return self._go(self._back(self.path, "Nothing was uploaded.",
+                                       section, bad=True))
+        filename, raw = files["file"]
+        saved = project.put(section, filename, raw)
+        return self._go(self._back(self.path, f"Saved {saved.name}.", section))
+
+    def _do_design(self, project: Project, fields: dict, files: dict):
+        plan, notes = understand(fields.get("text", ""))
+        design = build_design(plan)
+        folder = project.section("design")
+        write_destination_design(design, folder / "destination_design.csv")
+        write_plate_map(design, folder / "plate_map.csv")
+        (folder / "what_you_asked_for.txt").write_text(
+            fields.get("text", "") + "\n\n" + "\n".join(f"- {n}" for n in notes),
+            encoding="utf-8")
+        _excel(folder / "plate_layout.xlsx",
+               {"Plate map": design.as_grid(), "Every well": design.wells})
+        project.touch()
+        return self._go(self._back(
+            self.path, "Built the layout. " + " ".join(notes), "design"))
+
+    def _do_transfer(self, project: Project, fields: dict, files: dict):
+        if "source" not in files or "destination" not in files:
+            raise TransferError("Both a source plate and a destination design "
+                                "are needed.")
+        plates = project.section("plates")
+        source_path = project.put("plates", files["source"][0], files["source"][1])
+        dest_path = project.put("plates", files["destination"][0],
+                                files["destination"][1])
+        source = read_source_plate(source_path)
+        destination = read_destination_design(dest_path)
+        plan = plan_transfers(source, destination)
+        out = project.section("transfers")
+        plan.transfers.to_csv(out / "transfer_list.csv", index=False)
+        plan.doses.to_csv(out / "delivered_doses.csv", index=False)
+        _excel(out / "transfer_list.xlsx",
+               {"Transfers": plan.transfers, "Requested vs delivered": plan.doses})
+        message = (f"{len(plan.transfers)} transfer(s), "
+                   f"{plan.total_nl:,.1f} nL in total.")
+        if plan.problems:
+            message += " Problems: " + " ".join(plan.problems)
+        if plan.notes:
+            message += " " + " ".join(plan.notes)
+        project.touch()
+        return self._go(self._back(self.path, message, "transfers"))
+
+    def _do_analyse(self, project: Project, fields: dict, files: dict):
+        if "data" not in files:
+            raise PlateReadError("No reading file was chosen.")
+        data_path = project.put("results", files["data"][0], files["data"][1])
         plate = read_plate(data_path)
         wells = plate.data
-        map_path = None
+        map_name = "none"
         if "map" in files:
-            map_name, map_raw = files["map"]
-            map_path = folder / Path(map_name).name
-            map_path.write_bytes(map_raw)
+            map_path = project.put("results", files["map"][0], files["map"][1])
+            map_name = map_path.name
             wells = apply_layout(wells, read_layout(map_path))
 
         checks = check_all(wells)
@@ -242,7 +435,8 @@ class Handler(BaseHTTPRequestHandler):
         if "dose" in wells.columns:
             wells = normalise(wells)
             try:
-                fits = fit_dose_response(wells, exclude_outliers=exclude)
+                fits = fit_dose_response(
+                    wells, exclude_outliers=bool(fields.get("exclude")))
             except ValueError:
                 fits = None
 
@@ -253,54 +447,90 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 synergies = []
 
-        settings = {
-            "anyplate version": __version__,
-            "data file": name,
-            "file read as": plate.layout,
-            "plate map": map_path.name if map_path else "none",
-            "plate size": plate.plate_size or "not recognised",
-            "normalised": "yes, to each plate's own controls" if fits is not None else "no",
-            "curve model": "four-parameter logistic",
-            "flagged wells excluded from fit": "yes" if exclude else "no",
-            "run on": "this computer, offline",
-        }
-        report = folder / "report.html"
-        write_report(report, wells=wells, source=name, checks=checks,
-                     fits=fits, settings=settings, synergies=synergies)
+        out = project.section("analysis")
+        stamp = pd.Timestamp.now().strftime("%Y-%m-%d %H%M")
+        report = out / f"report {stamp}.html"
+        write_report(report, wells=wells, source=files["data"][0], checks=checks,
+                     fits=fits, synergies=synergies,
+                     settings={"anyplate version": __version__,
+                               "project": project.name,
+                               "data file": files["data"][0],
+                               "plate map": map_name,
+                               "file read as": plate.layout,
+                               "plate size": plate.plate_size or "not recognised",
+                               "flagged wells excluded": bool(fields.get("exclude")),
+                               "run on": "this computer, offline"})
 
-        worst = "pass"
-        for one in checks:
-            if one.verdict == "fail":
-                worst = "fail"
-                break
-            if one.verdict == "warn":
-                worst = "warn"
-        verdict = {"pass": "All checks passed.",
-                   "warn": "Passed with warnings - read them below.",
-                   "fail": "A check failed - do not use these numbers."}[worst]
-        curves = f" {len(fits)} curve(s) fitted." if fits is not None and len(fits) else ""
+        sheets: dict[str, pd.DataFrame] = {"Wells": wells}
+        wells.to_csv(out / f"wells {stamp}.csv", index=False)
+        sheets["Quality checks"] = pd.concat([c.as_table() for c in checks])
+        sheets["Quality checks"].to_csv(out / f"quality_checks {stamp}.csv",
+                                        index=False)
+        if fits is not None and len(fits):
+            fits.to_csv(out / f"dose_response {stamp}.csv", index=False)
+            sheets["Dose response"] = fits
         if synergies:
-            best = ", ".join(
-                f"{one.label}: Bliss {one.score.get('Bliss', float('nan')):+.1f}"
-                for one in synergies)
-            curves += f" Combination synergy scored ({best})." 
+            summary = pd.concat([s.summary() for s in synergies])
+            summary.to_csv(out / f"synergy {stamp}.csv", index=False)
+            sheets["Synergy"] = summary
+            frames = []
+            for result in synergies:
+                for model in result.delta:
+                    table = result.matrix_table(model).reset_index()
+                    table.insert(0, "model", model)
+                    table.insert(0, "combination", result.label)
+                    frames.append(table)
+            matrices = pd.concat(frames)
+            matrices.to_csv(out / f"synergy_matrices {stamp}.csv", index=False)
+            sheets["Synergy matrices"] = matrices
+            sensitivity = sensitivity_table(wells)
+            if len(sensitivity):
+                sensitivity.to_csv(out / f"sensitivity_dss {stamp}.csv", index=False)
+                sheets["Sensitivity DSS"] = sensitivity
+        if fits is not None and "readout" in wells.columns and \
+                wells["readout"].nunique() > 1:
+            comparison = compare_readouts(wells)
+            if len(comparison):
+                comparison.to_csv(out / f"survival_vs_death {stamp}.csv", index=False)
+                sheets["Survival vs death"] = comparison
+        _excel(out / f"analysis {stamp}.xlsx", sheets)
 
-        return {"ok": True,
-                "summary": f"{len(wells)} wells read. {verdict}{curves}",
-                "report": f"/report/{folder.name}/report.html"}
+        parts = [f"{len(wells)} wells read."]
+        if fits is not None and len(fits):
+            parts.append(f"{len(fits)} curve(s) fitted.")
+        for result in synergies:
+            scores = "  ".join(f"{m} {v:+.1f}" for m, v in result.score.items()
+                               if v == v)
+            parts.append(f"{result.label}: {scores}.")
+        project.touch()
+        return self._go(self._back(self.path, " ".join(parts), "analysis"))
 
-    def _json(self, payload: dict) -> None:
-        self._send(200, json.dumps(payload).encode("utf-8"), "application/json")
+
+def _excel(path: Path, sheets: dict) -> None:
+    """Write several tables into one workbook, because the bench uses Excel."""
+    usable = {name: frame for name, frame in sheets.items()
+              if isinstance(frame, pd.DataFrame) and len(frame)}
+    if not usable:
+        return
+    try:
+        with pd.ExcelWriter(path, engine="openpyxl") as book:
+            for name, frame in usable.items():
+                frame.to_excel(book, sheet_name=name[:31],
+                               index=frame.index.name is not None)
+    except Exception:                       # a missing writer must not lose the CSVs
+        pass
 
 
-def serve(port: int = 8765, open_browser: bool = True) -> None:
+def serve(port: int = 8765, open_browser: bool = True,
+          home: str | Path | None = None) -> None:
     """Start the local page and open it."""
-    Handler.workspace = Path(tempfile.mkdtemp(prefix="anyplate_session_"))
+    Handler.shop = Workspace(home=Path(home).expanduser()) if home else Workspace()
     # 127.0.0.1, not 0.0.0.0: reachable from this computer and nowhere else.
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     address = f"http://127.0.0.1:{port}"
 
     print(f"anyplate {__version__} is running at {address}")
+    print(f"Projects are kept in {Handler.shop.home}")
     print("Your files stay on this computer. Nothing is uploaded.")
     print("Press Control-C here to stop it.\n")
 

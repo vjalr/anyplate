@@ -65,6 +65,14 @@ suite; nothing in it is a plan.
 
 **Recently added**
 
+- Projects: experiments saved as ordinary folders on your own computer, so the
+  app remembers what you were doing. Design, plates, transfer lists, results
+  and analysis all live in one place and come back when you open it again
+- An app you can do the whole experiment in, from describing it in words to
+  reading the result, without the terminal
+- Describe an experiment in plain words and get the plate layout: it says what
+  it understood and what it had to assume before building anything
+- Excel output for plate layouts, transfer lists and every result table
 - Combination matrices scored by HSA, Bliss, Loewe and ZIP, with a synergy
   heatmap per model and a plain reading of whether the models agree
 - Drug sensitivity scores (DSS1, DSS2, DSS3) per compound

@@ -505,3 +505,209 @@ def write_plate_map(design: PlateDesign, path: str | Path) -> Path:
     path = Path(path)
     design.as_grid().to_csv(path)
     return path
+
+
+# ---------------------------------------------------------- free text
+
+_FOLD_WORDS = {"half": 2.0, "two": 2.0, "twofold": 2.0, "three": 3.0,
+               "threefold": 3.0, "four": 4.0, "five": 5.0, "ten": 10.0}
+_REPLICATE_WORDS = {"singlicate": 1, "duplicate": 2, "triplicate": 3,
+                    "quadruplicate": 4}
+_CONTROL_WORDS = {
+    "dmso": "vehicle", "vehicle": "vehicle", "untreated": "untreated",
+    "media": "untreated", "medium": "untreated", "blank": "blank",
+    "positive": "positive", "staurosporine": "positive", "benzethonium": "positive",
+    "negative": "vehicle",
+}
+_NOT_A_COMPOUND = {
+    "test", "use", "using", "with", "and", "the", "a", "an", "at", "from",
+    "down", "in", "of", "for", "to", "plate", "wells", "well", "dose", "doses",
+    "point", "points", "step", "steps", "fold", "dilution", "serial", "range",
+    "replicate", "replicates", "control", "controls", "matrix", "combination",
+    "combine", "combo", "synergy", "against", "each", "per", "also", "plus",
+    "include", "add", "want", "would", "like", "please", "then", "i", "we",
+    "columns", "rows", "concentration", "concentrations", "top", "starting",
+    "start", "run", "screen", "cells", "line", "lines",
+}
+
+
+def _looks_like_compound(text: str) -> bool:
+    word = text.strip().strip(",.;:")
+    if not word or len(word) > 40:
+        return False
+    if word.lower() in _NOT_A_COMPOUND:
+        return False
+    return bool(re.search(r"[^\W\d_]", word))
+
+
+def _clean_compound(text: str) -> str:
+    """Strip the words people put in front of a compound name."""
+    words = re.split(r"\s+", text.strip().strip(",.;:"))
+    while words and words[0].lower().strip(",.;:") in _NOT_A_COMPOUND:
+        words.pop(0)
+    # Only from the front, and never a single character: "Compound A" and
+    # "Drug X" end in the part that identifies them.
+    while (len(words) > 1 and len(words[-1].strip(",.;:")) > 1
+           and words[-1].lower().strip(",.;:") in _NOT_A_COMPOUND):
+        words.pop()
+    return " ".join(words).strip().strip(",.;:").strip()
+
+
+def understand(text: str) -> tuple[Plan, list[str]]:
+    """Read an experiment described in ordinary words.
+
+    Returns the plan and a list of plain sentences saying what was understood
+    and what was assumed, so nothing is silently invented. Anything this cannot
+    work out is left at a stated default rather than guessed at quietly.
+
+    It is deliberately forgiving: a researcher should be able to type the way
+    they would describe the experiment to a colleague.
+    """
+    said = str(text or "")
+    notes: list[str] = []
+    plan = Plan()
+
+    lowered = said.lower()
+
+    # ---- plate size
+    plate_match = re.search(r"\b(1536|384|96|24|12|6)[\s-]*(?:well|w\b)", lowered)
+    if plate_match:
+        plan.plate = int(plate_match.group(1))
+        notes.append(f"Plate: {plan.plate}-well, because you said so.")
+    else:
+        notes.append(f"Plate: {plan.plate}-well, assumed. Say '384-well' to change it.")
+
+    # ---- replicates
+    replicate_match = re.search(r"(\d+)\s*(?:technical\s*)?replicat", lowered)
+    if replicate_match:
+        plan.replicates = max(1, int(replicate_match.group(1)))
+        notes.append(f"Replicates: {plan.replicates}, because you said so.")
+    else:
+        for word, count in _REPLICATE_WORDS.items():
+            if word in lowered:
+                plan.replicates = count
+                notes.append(f"Replicates: {count}, from '{word}'.")
+                break
+        else:
+            notes.append(f"Replicates: {plan.replicates}, assumed.")
+
+    # ---- assay volume
+    volume_match = re.search(r"(\d+(?:\.\d+)?)\s*(ul|µl|μl|nl|ml)\b(?![^.]*\bdrop)",
+                             lowered)
+    if volume_match and "volume" in lowered:
+        plan.assay_volume = f"{volume_match.group(1)} {volume_match.group(2)}"
+        notes.append(f"Assay volume: {plan.assay_volume}.")
+
+    if re.search(r"(?:keep|leave|avoid|skip)\w*\s+(?:the\s+)?(?:outer|edge)", lowered):
+        plan.keep_edges_empty = True
+        notes.append("Outer wells left empty, because you asked for it.")
+
+    # ---- dose series: "<compound> from 40 uM, 8 doses, 3-fold"
+    # At most three words before the dose, so a sentence like "I want to screen
+    # Drug X at 10 uM" yields "Drug X" rather than the whole clause.
+    series_pattern = re.compile(
+        r"(?P<name>[A-Za-z][\w'\-]*(?:\s+[A-Za-z0-9][\w'\-]*){0,2})\s*"
+        r"(?:from|at|starting(?:\s+at)?|top(?:\s+dose)?(?:\s+of)?|,)?\s*"
+        r"(?<![\d.])(?P<dose>\d*\.?\d+)\s*(?P<unit>[munpfµμ]?[mM]|%)\b",
+        re.I)
+    seen: set[str] = set()
+    for match in series_pattern.finditer(said):
+        name = _clean_compound(match.group("name"))
+        if not _looks_like_compound(name) or name.lower() in seen:
+            continue
+        if name.lower() in _CONTROL_WORDS:
+            continue
+        # Only look forward, and stop at the next compound's dose, or one
+        # compound's "10 doses, half-log" is read as the next one's too.
+        rest = said[match.end():match.end() + 160]
+        following = series_pattern.search(rest)
+        window = (rest[:following.start()] if following else rest).lower()
+
+        points = re.search(
+            r"(\d+)\s*(?:[a-z-]+\s+)?(?:dose|point|concentration|step|dilution)",
+            window)
+        doses = int(points.group(1)) if points else 8
+        fold = re.search(r"(\d+(?:\.\d+)?)\s*[-\s]?fold|1\s*[:/]\s*(\d+(?:\.\d+)?)",
+                         window)
+        word_fold = re.search(r"\b(half|two|three|four|five|ten)[\s-]?fold", window)
+        if fold:
+            dilution = float(fold.group(1) or fold.group(2))
+        elif word_fold:
+            dilution = _FOLD_WORDS[word_fold.group(1)]
+            fold = word_fold
+        elif "half log" in window or "half-log" in window:
+            dilution = 10 ** 0.5
+        elif "log" in window and "dilution" in window:
+            dilution = 10.0
+        else:
+            dilution = 3.0
+        seen.add(name.lower())
+        plan.series.append(Series(compound=name,
+                                  top_dose=f"{match.group('dose')} {match.group('unit')}",
+                                  dilution=dilution, doses=doses))
+        detail = [f"top {match.group('dose')} {match.group('unit')}",
+                  f"{doses} doses" + ("" if points else " (assumed)"),
+                  f"{dilution:g}-fold" + ("" if fold else " (assumed)")]
+        notes.append(f"{name}: {', '.join(detail)}.")
+
+    # ---- combinations: "combine A and B 6x6", "A + B in a 6 x 6 matrix"
+    # People write "combine X and Y" when the series are "Drug X" and "Drug Y",
+    # so the last word of a name is an alias for it, where that is unambiguous.
+    known = {s.compound.lower(): s.compound for s in plan.series}
+    tails: dict[str, list[str]] = {}
+    for one in plan.series:
+        tails.setdefault(one.compound.lower().split()[-1], []).append(one.compound)
+    for tail, owners in tails.items():
+        if len(owners) == 1 and tail not in known:
+            known[tail] = owners[0]
+    # Match only names already known from the dose series. Searching for
+    # arbitrary words either side of a connector cannot work, because "x" is
+    # both a connector and a compound name: "combine X and Y" reads as
+    # a="combine", connector="X", b="and".
+    if len(known) >= 2:
+        alternation = "|".join(sorted((re.escape(k) for k in known),
+                                      key=len, reverse=True))
+        pairs = re.compile(
+            rf"\b(?P<a>{alternation})\b"
+            r"\s*(?:\+|x|×|and|with|against|versus|vs\.?)\s*"
+            rf"\b(?P<b>{alternation})\b", re.I)
+        for match in pairs.finditer(said):
+            first = known[match.group("a").lower()]
+            second = known[match.group("b").lower()]
+            if first == second:
+                continue
+            if any(c.first == first and c.second == second
+                   for c in plan.combinations):
+                continue
+            window = said[match.start():match.end() + 90].lower()
+            size = re.search(r"(\d+)\s*(?:x|×|by)\s*(\d+)", window)
+            rows, columns = ((int(size.group(1)), int(size.group(2)))
+                             if size else (6, 6))
+            plan.combinations.append(Combination(first=first, second=second,
+                                                 rows=rows, columns=columns))
+            notes.append(f"{first} x {second}: {rows} by {columns} matrix"
+                         + ("." if size else ", size assumed."))
+
+    # ---- controls
+    for word, role in _CONTROL_WORDS.items():
+        if re.search(rf"\b{re.escape(word)}\b", lowered):
+            if any(c.name == role for c in plan.controls):
+                continue
+            count = re.search(rf"(\d+)\s*(?:wells?\s*(?:of|for)\s*)?{re.escape(word)}",
+                              lowered) or re.search(
+                rf"{re.escape(word)}[^.]{{0,24}}?(\d+)\s*wells?", lowered)
+            wells = int(count.group(1)) if count else max(8, plan.replicates * 4)
+            plan.controls.append(Control(name=role, wells=wells))
+            notes.append(f"Control '{role}': {wells} wells"
+                         + ("." if count else ", count assumed."))
+    if not plan.controls:
+        plan.controls.append(Control(name="vehicle", wells=max(8, plan.replicates * 4)))
+        notes.append("No control mentioned, so a vehicle control was added. "
+                     "Without one nothing can be normalised.")
+
+    if not plan.series:
+        raise DesignError(
+            "No compound and concentration were found in that. Try naming a "
+            "compound with its top dose, like: 'Test Compound A from 40 uM, "
+            "8 doses, 3-fold dilution, in triplicate on a 384-well plate'.")
+    return plan, notes
