@@ -1085,3 +1085,23 @@ def test_a_combination_is_left_out_of_the_single_curve_fitting():
     fits = fit_dose_response(pd.DataFrame(rows))
     assert "A + B" not in set(fits["condition"])
     assert "A" in set(fits["condition"])
+
+
+def test_the_demo_combination_plate_scores_the_synergy_it_was_built_with(tmp_path):
+    from anyplate.demo import COMBO_SYNERGY, write_examples
+    from anyplate.fit import normalise
+    from anyplate.layout import apply_layout, read_layout
+    from anyplate.read import read_plate
+    from anyplate.synergy import score_all
+
+    folder = tmp_path / "demo"
+    write_examples(folder)
+    wells = apply_layout(read_plate(folder / "combination_readings.csv"),
+                         read_layout(folder / "combination_layout.csv"))
+    results = score_all(normalise(wells))
+    assert len(results) == 1
+    scored = results[0]
+    assert scored.label == "Compound A + Compound B"
+    # built with COMBO_SYNERGY of Bliss synergy; allow for noise and clipping
+    assert abs(scored.score["Bliss"] - COMBO_SYNERGY * 100) < 5
+    assert all(scored.score[model] > 0 for model in ("HSA", "Bliss", "Loewe", "ZIP"))

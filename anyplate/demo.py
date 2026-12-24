@@ -64,6 +64,60 @@ def _demo_wells(seed: int = 7, edge_effect: bool = True,
     return wells
 
 
+
+# ------------------------------------------------- a combination plate
+
+COMBO_A = ("Compound A", 9.0, 1.2, 0.95)    # name, IC50, hill, top effect
+COMBO_B = ("Compound B", 4.0, 1.0, 0.90)
+COMBO_SYNERGY = 0.18                        # the answer the demo is built on
+
+
+def _combination_wells(seed: int = 19) -> pd.DataFrame:
+    """A 96-well plate: a 6 x 6 matrix of two drugs, plus each one alone.
+
+    Built with a known amount of Bliss synergy so the scores can be checked
+    against the number they came from.
+    """
+    rng = np.random.default_rng(seed)
+    untreated, fully_killed = 52000.0, 3000.0
+    doses_a = [40.0, 20.0, 10.0, 5.0, 2.5, 1.25]
+    doses_b = [16.0, 8.0, 4.0, 2.0, 1.0, 0.5]
+
+    def effect(dose, drug):
+        _, ic50, hill, top = drug
+        return top * dose ** hill / (dose ** hill + ic50 ** hill)
+
+    records = []
+    for row in range(8):
+        for col in range(1, 13):
+            well = f"{index_to_row_label(row)}{col}"
+            if col == 1:
+                label, role, share = "DMSO 0.1 %", "negative", 0.0
+            elif col == 12:
+                label, role, share = "Staurosporine 1 uM", "positive", 1.0
+            elif row == 0:
+                dose = doses_a[(col - 2) % 6]
+                label, role = f"{COMBO_A[0]} {dose:g} uM", "sample"
+                share = effect(dose, COMBO_A)
+            elif row == 1:
+                dose = doses_b[(col - 2) % 6]
+                label, role = f"{COMBO_B[0]} {dose:g} uM", "sample"
+                share = effect(dose, COMBO_B)
+            else:
+                a = doses_a[row - 2]
+                b = doses_b[(col - 2) % 6]
+                label, role = (f"{COMBO_A[0]} {a:g} uM + "
+                               f"{COMBO_B[0]} {b:g} uM"), "sample"
+                ea, eb = effect(a, COMBO_A), effect(b, COMBO_B)
+                share = min(1.0, ea + eb - ea * eb + COMBO_SYNERGY)
+
+            signal = fully_killed + (untreated - fully_killed) * (1 - share)
+            records.append({"well": well, "row": row, "col": col,
+                            "condition": label, "role": role,
+                            "value": round(float(signal * rng.normal(1.0, 0.025)))})
+    return pd.DataFrame(records)
+
+
 # ---------------------------------------------------------------- writers
 
 def _grid(wells: pd.DataFrame, column: str) -> list[list]:
@@ -152,6 +206,18 @@ def write_examples(folder: str | Path = "examples") -> list[Path]:
                              columns=["", *[str(c) for c in range(1, 13)]])
         frame.to_excel(workbook, sheet_name="Raw data", index=False)
     written.append(folder / "plate.xlsx")
+
+    # 7. A combination plate, for the synergy models.
+    combo = _combination_wells()
+    readings = [["Combination plate - Luminescence"], ["", *range(1, 13)]]
+    readings += _grid(combo, "value")
+    _write_csv(folder / "combination_readings.csv", readings)
+    written.append(folder / "combination_readings.csv")
+
+    combo_map = [["Plate layout: condition"], ["", *range(1, 13)]]
+    combo_map += _grid(combo, "condition")
+    _write_csv(folder / "combination_layout.csv", combo_map)
+    written.append(folder / "combination_layout.csv")
 
     return written
 
