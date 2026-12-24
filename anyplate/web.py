@@ -260,6 +260,23 @@ well; without it only the quality checks can run.</p>
 
 # --------------------------------------------------------------- handler
 
+_FLASH: dict[str, tuple[list[str], bool]] = {}
+
+
+def _stash(lines: list[str], bad: bool = False) -> str:
+    """Keep a message for the next page.
+
+    Held here rather than passed in the URL: the design notes say what was
+    assumed about the experiment, and a URL would cut that list off part way
+    through the sentence that matters.
+    """
+    token = f"m{len(_FLASH) + 1}-{id(lines) & 0xffff:x}"
+    _FLASH[token] = (lines, bad)
+    for old in list(_FLASH)[:-40]:            # keep the last few only
+        _FLASH.pop(old, None)
+    return token
+
+
 class Handler(BaseHTTPRequestHandler):
     shop: Workspace = None            # set in serve()
 
@@ -289,9 +306,11 @@ class Handler(BaseHTTPRequestHandler):
         path, query = parsed.path, parse_qs(parsed.query)
         try:
             if path in ("/", "/index.html"):
-                flash = query.get("m", [""])[0]
-                return self._send(200, _projects_page(
-                    self.shop, _note(flash) if flash else ""), "text/html; charset=utf-8")
+                token = query.get("m", [""])[0]
+                lines, bad = _FLASH.get(token, ([], False))
+                shown = _note(lines[0], lines[1:], bad) if lines else ""
+                return self._send(200, _projects_page(self.shop, shown),
+                                  "text/html; charset=utf-8")
 
             if path.startswith("/p/"):
                 rest = path[3:]
@@ -310,11 +329,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, wanted.read_bytes(), kind)
 
                 tab = query.get("tab", ["design"])[0]
-                flash = query.get("m", [""])[0]
-                bad = query.get("bad", [""])[0] == "1"
+                lines, bad = _FLASH.get(query.get("m", [""])[0], ([], False))
+                shown = _note(lines[0], lines[1:], bad) if lines else ""
                 return self._send(200, _project_page(
-                    project, tab if tab in dict(TABS) else "design",
-                    _note(flash, bad=bad) if flash else ""),
+                    project, tab if tab in dict(TABS) else "design", shown),
                     "text/html; charset=utf-8")
         except ProjectError as problem:
             return self._send(404, _page("Not found", _note(str(problem), bad=True)),
@@ -343,7 +361,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._go(f"/p/{quote(project.name)}?tab=design")
             if path == "/delete":
                 self.shop.delete(fields.get("name", ""))
-                return self._go("/?m=" + quote("Project deleted."))
+                return self._go("/?m=" + _stash(["Project deleted."]))
 
             if path.startswith("/p/"):
                 name, _, action = path[3:].partition("/")
@@ -360,13 +378,14 @@ class Handler(BaseHTTPRequestHandler):
                                        bad=True))
         self._send(404, b"Not found", "text/plain")
 
-    def _back(self, path: str, message: str, tab: str = "design",
+    def _back(self, path: str, message, tab: str = "design",
               bad: bool = False) -> str:
+        lines = [message] if isinstance(message, str) else list(message)
+        token = _stash(lines, bad)
         name = path[3:].partition("/")[0] if path.startswith("/p/") else ""
         if not name:
-            return "/?m=" + quote(message)
-        return (f"/p/{name}?tab={tab}&m={quote(message[:400])}"
-                + ("&bad=1" if bad else ""))
+            return "/?m=" + token
+        return f"/p/{name}?tab={tab}&m={token}"
 
     # ------------------------------------------------------- the actions
     def _do_upload(self, project: Project, fields: dict, files: dict):
@@ -390,8 +409,12 @@ class Handler(BaseHTTPRequestHandler):
         _excel(folder / "plate_layout.xlsx",
                {"Plate map": design.as_grid(), "Every well": design.wells})
         project.touch()
-        return self._go(self._back(
-            self.path, "Built the layout. " + " ".join(notes), "design"))
+        headline = (f"Built the layout: {design.used} wells used on a "
+                    f"{plan.plate}-well plate. Here is exactly what it took "
+                    f"from what you wrote, and what it had to assume.")
+        return self._go(self._back(self.path, [headline] + notes
+                                   + list(design.notes) + list(design.problems),
+                                   "design"))
 
     def _do_transfer(self, project: Project, fields: dict, files: dict):
         if "source" not in files or "destination" not in files:
@@ -409,12 +432,9 @@ class Handler(BaseHTTPRequestHandler):
         plan.doses.to_csv(out / "delivered_doses.csv", index=False)
         _excel(out / "transfer_list.xlsx",
                {"Transfers": plan.transfers, "Requested vs delivered": plan.doses})
-        message = (f"{len(plan.transfers)} transfer(s), "
-                   f"{plan.total_nl:,.1f} nL in total.")
-        if plan.problems:
-            message += " Problems: " + " ".join(plan.problems)
-        if plan.notes:
-            message += " " + " ".join(plan.notes)
+        message = ([f"{len(plan.transfers)} transfer(s), "
+                    f"{plan.total_nl:,.1f} nL in total."]
+                   + list(plan.problems) + list(plan.notes))
         project.touch()
         return self._go(self._back(self.path, message, "transfers"))
 
@@ -495,7 +515,7 @@ class Handler(BaseHTTPRequestHandler):
                 sheets["Survival vs death"] = comparison
         _excel(out / f"analysis {stamp}.xlsx", sheets)
 
-        parts = [f"{len(wells)} wells read."]
+        parts = [f"{len(wells)} wells read from {files['data'][0]}."]
         if fits is not None and len(fits):
             parts.append(f"{len(fits)} curve(s) fitted.")
         for result in synergies:
@@ -503,7 +523,7 @@ class Handler(BaseHTTPRequestHandler):
                                if v == v)
             parts.append(f"{result.label}: {scores}.")
         project.touch()
-        return self._go(self._back(self.path, " ".join(parts), "analysis"))
+        return self._go(self._back(self.path, parts, "analysis"))
 
 
 def _excel(path: Path, sheets: dict) -> None:
