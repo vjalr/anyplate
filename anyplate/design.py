@@ -57,6 +57,11 @@ class Combination:
     rows: int
     columns: int
     replicates: int | None = None
+    # True when nobody said how big the matrix should be, so it may be shrunk
+    # to whatever the dose series can actually fill.
+    size_was_assumed: bool = False
+    # Set when an assumed size was cut down to what the series could fill.
+    shrunk_from: tuple[int, int] | None = None
 
 
 @dataclass
@@ -74,7 +79,7 @@ class Plan:
     plate: int = 96
     assay_volume: str = "25 ul"
     replicates: int = 3
-    keep_edges_empty: bool = False
+    keep_edges_empty: bool | None = None
     series: list[Series] = field(default_factory=list)
     combinations: list[Combination] = field(default_factory=list)
     controls: list[Control] = field(default_factory=list)
@@ -282,13 +287,24 @@ def _conditions(plan: Plan) -> list[dict]:
             raise DesignError(
                 f"The combination uses '{missing}', which has no dose series in "
                 "the plan. Add a 'compound:' block for it first.")
-        # The matrix uses the top doses of each series, stepping down.
+        # The matrix uses the top doses of each series, stepping down. If it
+        # was asked for larger than the series are, shrink it to fit rather
+        # than refuse: a smaller matrix is a real experiment, and the person
+        # is told what it became. Only an explicit size is held to.
         rows = first.concentrations()[:combo.rows]
         columns = second.concentrations()[:combo.columns]
-        if len(rows) < combo.rows or len(columns) < combo.columns:
-            raise DesignError(
-                f"The {combo.rows} x {combo.columns} matrix of {combo.first} and "
-                f"{combo.second} needs more doses than their series have.")
+        if (len(rows) < combo.rows or len(columns) < combo.columns):
+            if combo.size_was_assumed:
+                combo.shrunk_from = (combo.rows, combo.columns)
+                combo.rows, combo.columns = len(rows), len(columns)
+            else:
+                raise DesignError(
+                    f"The {combo.rows} x {combo.columns} matrix of "
+                    f"{combo.first} and {combo.second} needs more doses than "
+                    f"their series have: {combo.first} has {len(rows)} and "
+                    f"{combo.second} has {len(columns)}. Either add dose "
+                    f"points, or ask for a "
+                    f"{len(rows)} x {len(columns)} matrix.")
         for a_value, a_unit in rows:
             for b_value, b_unit in columns:
                 items.append({
@@ -303,16 +319,38 @@ def _conditions(plan: Plan) -> list[dict]:
     return items
 
 
-def _usable_wells(plan: Plan) -> list[str]:
+def _wells_needed(items: list[dict]) -> int:
+    """How many wells the conditions add up to, before placing any."""
+    return sum(int(item.get("replicates") or 1) for item in items)
+
+
+def _usable_wells(plan: Plan, needed: int = 0) -> list[str]:
+    """Which wells the design may use.
+
+    The outer ring evaporates faster than the rest of the plate, which shifts
+    its readings by 10 to 20 per cent over a few days and has no bearing on
+    what was pipetted into it. A careful screener fills it with medium and
+    uses the inside. So that is the default here whenever the design fits
+    inside, rather than something to remember to ask for.
+    """
     rows, columns = PLATE_SHAPES[plan.plate]
-    wells = []
-    for row in range(rows):
-        for column in range(1, columns + 1):
-            if plan.keep_edges_empty and (row in (0, rows - 1)
-                                          or column in (1, columns)):
-                continue
-            wells.append(f"{index_to_row_label(row)}{column}")
-    return wells
+
+    def grid(skip_edges: bool) -> list[str]:
+        out = []
+        for row in range(rows):
+            for column in range(1, columns + 1):
+                if skip_edges and (row in (0, rows - 1)
+                                   or column in (1, columns)):
+                    continue
+                out.append(f"{index_to_row_label(row)}{column}")
+        return out
+
+    if plan.keep_edges_empty is False:        # the person asked to use them
+        return grid(False)
+    if plan.keep_edges_empty is True:         # the person asked to avoid them
+        return grid(True)
+    inside = grid(True)                       # nobody said: fit inside if it fits
+    return inside if len(inside) >= needed else grid(False)
 
 
 def _scatter(items: list[dict], wells: list[str], columns: int) -> dict[str, list[str]]:
@@ -349,7 +387,7 @@ def build_design(plan: Plan) -> PlateDesign:
     """Place everything in the plan onto a plate."""
     rows, columns = PLATE_SHAPES[plan.plate]
     items = _conditions(plan)
-    wells = _usable_wells(plan)
+    wells = _usable_wells(plan, needed=_wells_needed(items))
 
     control_wells = sum(control.wells for control in plan.controls)
     needed = sum(item["replicates"] for item in items) + control_wells
@@ -442,8 +480,35 @@ def build_design(plan: Plan) -> PlateDesign:
                 "one column, so drift across the plate can be measured after "
                 "the run rather than guessed at.")
 
-    if plan.keep_edges_empty:
-        notes.append("Edge wells left empty, where evaporation is worst.")
+    for combo in plan.combinations:
+        if combo.shrunk_from:
+            was_rows, was_columns = combo.shrunk_from
+            notes.append(
+                f"{combo.first} x {combo.second}: the matrix was assumed to be "
+                f"{was_rows} by {was_columns}, but the dose series only reach "
+                f"{combo.rows} by {combo.columns}, so that is what was built. "
+                f"Add dose points to either compound for a larger matrix.")
+
+    if plan.keep_edges_empty is True:
+        notes.append("Edge wells left empty, because you asked for it.")
+    elif plan.keep_edges_empty is False:
+        notes.append(
+            "Edge wells used, because you asked for them. Evaporation there "
+            "shifts the reading by 10 to 20 per cent over a few days.")
+    elif len(frame) and not any(
+            _well_order(w)[0] in (1, PLATE_SHAPES[plan.plate][0])
+            or _well_order(w)[1] in (1, PLATE_SHAPES[plan.plate][1])
+            for w in frame["well"].unique()):
+        notes.append(
+            "Edge wells left empty and the design laid out inside them, "
+            "because the outer ring evaporates faster than the rest of the "
+            "plate. Fill it with medium. Say 'use the edge wells' if you "
+            "would rather have the room.")
+    else:
+        notes.append(
+            "The design does not fit inside the outer ring, so edge wells "
+            "are in use. Evaporation there shifts the reading by 10 to 20 "
+            "per cent over a few days.")
     if not plan.controls:
         problems.append(
             "No controls in the plan. Without a vehicle control nothing can be "
@@ -680,9 +745,11 @@ def understand(text: str) -> tuple[Plan, list[str]]:
         plan.assay_volume = f"{volume_match.group(1)} {volume_match.group(2)}"
         notes.append(f"Assay volume: {plan.assay_volume}.")
 
-    if re.search(r"(?:keep|leave|avoid|skip)\w*\s+(?:the\s+)?(?:outer|edge)", lowered):
+    if re.search(r"use\s+(?:the\s+)?(?:outer|edge|whole|full|entire)", lowered):
+        plan.keep_edges_empty = False
+    elif re.search(r"(?:keep|leave|avoid|skip)\w*\s+(?:the\s+)?(?:outer|edge)",
+                   lowered):
         plan.keep_edges_empty = True
-        notes.append("Outer wells left empty, because you asked for it.")
 
     # ---- controls the person named outright: "BzCl as a positive control".
     # Done before the dose series, or "BzCl at 100 uM as a control" would also
@@ -857,8 +924,9 @@ def understand(text: str) -> tuple[Plan, list[str]]:
             size = re.search(r"(\d+)\s*(?:x|×|by)\s*(\d+)", window)
             rows, columns = ((int(size.group(1)), int(size.group(2)))
                              if size else (6, 6))
-            plan.combinations.append(Combination(first=first, second=second,
-                                                 rows=rows, columns=columns))
+            plan.combinations.append(Combination(
+                first=first, second=second, rows=rows, columns=columns,
+                size_was_assumed=size is None))
             notes.append(f"{first} x {second}: {rows} by {columns} matrix"
                          + ("." if size else ", size assumed."))
 
@@ -869,8 +937,9 @@ def understand(text: str) -> tuple[Plan, list[str]]:
         rows, columns = ((int(size.group(1)), int(size.group(2)))
                          if size else (6, 6))
         first, second = plan.series[0].compound, plan.series[1].compound
-        plan.combinations.append(Combination(first=first, second=second,
-                                             rows=rows, columns=columns))
+        plan.combinations.append(Combination(
+            first=first, second=second, rows=rows, columns=columns,
+            size_was_assumed=size is None))
         notes.append(f"{first} x {second}: {rows} by {columns} matrix, taken "
                      "from the only two compounds you named"
                      + ("." if size else ", size assumed."))

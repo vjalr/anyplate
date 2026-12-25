@@ -24,6 +24,7 @@ from .design import (DesignError, build_design, understand,
 from .fit import compare_readouts, fit_dose_response, normalise
 from .layout import apply_layout, read_layout
 from .plateview import plate_svg
+from .preflight import preflight
 from .practice import suggest_source_plate, write_practice_reading
 from .projects import SECTIONS, Project, ProjectError, Workspace
 from .qc import check_all
@@ -158,6 +159,32 @@ STYLE = """
  .actions{display:flex;gap:12px;align-items:center;margin-top:26px;flex-wrap:wrap}
 
  /* messages */
+ .card.flight{border-left:3px solid var(--line)}
+ .card.flight.stop{border-left-color:#9E3B32}
+ .card.flight.warn{border-left-color:#B08445}
+ .card.flight.note,.card.flight.clear{border-left-color:var(--accent)}
+ .flighthead{display:flex;align-items:baseline;justify-content:space-between;
+      gap:18px;margin-bottom:4px}
+ .flighthead h3{margin:0}
+ .verdict{font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;
+      padding:5px 12px;border-radius:999px;white-space:nowrap;
+      background:var(--wash);color:var(--muted);
+      box-shadow:0 1px 2px rgba(16,20,23,.05)}
+ .flight.stop .verdict{background:#F7E8E6;color:#8A332B}
+ .flight.warn .verdict{background:#F7EFE0;color:#7A5A25}
+ .flight.note .verdict,.flight.clear .verdict{background:#E8F0EC;color:#1B443A}
+ ul.findings{list-style:none;margin:0;padding:0}
+ ul.findings li{padding:16px 0 16px 22px;border-top:1px solid var(--line);
+      position:relative;font-size:14.5px;line-height:1.65}
+ ul.findings li:before{content:"";position:absolute;left:0;top:23px;width:7px;
+      height:7px;border-radius:50%;background:var(--line)}
+ ul.findings li.f-stop:before{background:#9E3B32}
+ ul.findings li.f-warn:before{background:#B08445}
+ ul.findings li.f-note:before{background:#A9B6AE}
+ ul.findings li.f-clear:before{background:var(--accent)}
+ ul.findings .what{font-weight:620;margin-right:7px}
+ ul.findings .instead{display:block;color:var(--muted);margin-top:5px;
+      max-width:72ch}
  .card.plate{padding-bottom:26px}
  .plateart{margin-top:4px;display:flex;justify-content:center}
  .plateart svg circle{transition:opacity .12s ease}
@@ -401,9 +428,44 @@ def _project_page(project: Project, tab: str, message: str = "") -> bytes:
                 f'number does.</p>'
                 f'<div class="plateart">{drawing}</div></div>')
 
+    def before_you_run_it() -> str:
+        """What will go wrong, while the compounds are still in the freezer."""
+        where = project.folder / "design" / "plate_map.csv"
+        if not where.exists():
+            return ""
+        try:
+            checked = preflight(read_layout(where))
+        except Exception:
+            return ""
+        badge = {"stop": "Fix before running",
+                 "warn": "Runnable, with changes",
+                 "note": "Good to go",
+                 "clear": "Good to go"}[checked.worst]
+        rows = ""
+        for f in checked.ordered:
+            rows += (f'<li class="f-{html.escape(f.severity)}">'
+                     f'<span class="what">{html.escape(f.about)}</span>'
+                     f'<span class="says">{html.escape(f.says)}</span>'
+                     + (f'<span class="instead">{html.escape(f.instead)}</span>'
+                        if f.instead else "") + '</li>')
+        if not rows:
+            rows = ('<li class="f-clear"><span class="says">Every check '
+                    'passed: the dose ranges can define a curve, the '
+                    'combination matrix has its single-agent arms, the '
+                    'controls are numerous enough and spread out, and nothing '
+                    'sits on the plate edge.</span></li>')
+        return (f'<div class="card flight {checked.worst}">'
+                f'<div class="flighthead"><h3>Before you run it</h3>'
+                f'<span class="verdict">{html.escape(badge)}</span></div>'
+                f'<p class="hint">{html.escape(checked.verdict)} These are the '
+                f'things that ruin a plate quietly &mdash; checked now, while '
+                f'the compounds are still in the freezer.</p>'
+                f'<ul class="findings">{rows}</ul></div>')
+
     base = f"/p/{quote(project.name)}"
     if tab == "design":
         inner = f"""
+{before_you_run_it()}
 {the_plate()}
 <div class="card"><h3>Describe the experiment</h3>
 <p class="hint">Write it however it comes out &mdash; full sentences, shorthand,
@@ -646,7 +708,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_design(self, project: Project, fields: dict, files: dict):
         plan, notes = understand(fields.get("text", ""))
-        design = build_design(plan)
+        try:
+            design = build_design(plan)
+        except DesignError as trouble:
+            # The plan cannot be turned into a plate. Say why in the words the
+            # design engine used, keep what was understood, and write nothing.
+            return self._go(self._back(
+                self.path, [str(trouble)] + notes, "design", bad=True))
         if not design.used:
             # The plan does not fit. Say why, and write nothing: half a plate
             # layout on disk is worse than none.
@@ -660,8 +728,16 @@ class Handler(BaseHTTPRequestHandler):
         (folder / "what_you_asked_for.txt").write_text(
             fields.get("text", "") + "\n\n" + "\n".join(f"- {n}" for n in notes),
             encoding="utf-8")
-        _excel(folder / "plate_layout.xlsx",
-               {"Plate map": design.as_grid(), "Every well": design.wells})
+        # Check the plate before anybody pipettes into it.
+        checked = preflight(read_layout(folder / "plate_map.csv"))
+        if len(checked.findings):
+            _excel(folder / "plate_layout.xlsx",
+                   {"Plate map": design.as_grid(),
+                    "Every well": design.wells,
+                    "Before you run it": checked.table()})
+        else:
+            _excel(folder / "plate_layout.xlsx",
+                   {"Plate map": design.as_grid(), "Every well": design.wells})
         project.touch()
         headline = (f"Built the layout: {design.used} wells used on a "
                     f"{plan.plate}-well plate. Here is exactly what it took "

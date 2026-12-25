@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import textwrap
 from pathlib import Path
 
 import pandas as pd
@@ -284,6 +285,32 @@ def command_demo(args) -> int:
     return code
 
 
+def command_check(args) -> int:
+    """Check a plate design before anybody pipettes into it."""
+    from .preflight import preflight
+
+    wells = read_layout(args.plate_map)
+    found = preflight(wells, stock_mm=args.stock)
+
+    print(f"\n{found.verdict}\n")
+    marks = {"stop": "STOP", "warn": "WARN", "note": "note"}
+    for item in found.ordered:
+        print(f"  {marks.get(item.severity, '    '):>4}  {item.about}: "
+              f"{item.says}")
+        if item.instead:
+            for line in textwrap.wrap(item.instead, 68):
+                print(f"        {line}")
+        print()
+
+    if args.out:
+        found.table().to_csv(args.out, index=False)
+        print(f"Written to {args.out}")
+
+    # A plate with something to fix is worth a non-zero exit, so this can sit
+    # in a script that refuses to go on.
+    return 1 if found.worst == "stop" else 0
+
+
 def command_design(args: argparse.Namespace) -> int:
     """Turn a written plan into a plate layout."""
     design = build_design(read_plan(args.plan))
@@ -409,6 +436,16 @@ def main(argv: list[str] | None = None) -> int:
     design.add_argument("--droplet", type=float, default=2.5,
                         help="droplet volume of your dispenser in nL")
     design.set_defaults(run=command_design)
+
+    check = commands.add_parser(
+        "check", help="say what will go wrong with a plate before you run it")
+    check.add_argument("plate_map", help="the plate map to check")
+    check.add_argument("--stock", type=float, default=10.0,
+                       help="compound stock strength in mM, for the solvent "
+                            "check (default 10)")
+    check.add_argument("--out", default=None,
+                       help="also write the findings to a CSV")
+    check.set_defaults(run=command_check)
 
     transfer = commands.add_parser(
         "transfer", help="make a dispenser transfer list from a plate design")

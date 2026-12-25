@@ -128,6 +128,52 @@ wells: 16
 anyplate design experiment_plan.txt --out design/ --source source_plate.csv
 ```
 
+The outer ring of a plate evaporates faster than the rest, which shifts its
+readings by 10 to 20 per cent over a few days and has nothing to do with what
+was pipetted into it. So anyplate lays the design out inside the ring whenever
+it fits, and tells you. Write `use the edge wells` if you would rather have
+the room.
+
+## Before you run it
+
+```bash
+anyplate check design/plate_map.csv
+```
+
+Says what is going to go wrong while the compounds are still in the freezer:
+
+```
+2 things to fix before running this plate.
+
+  STOP  Controls: there are no positive control wells.
+        Z' and normalisation both need them. Nothing downstream of the raw
+        numbers will run.
+
+  STOP  Compound B: the dose range spans only 27-fold (0.74 to 20 uM), which
+        cannot define both ends of a curve.
+        Widen it to at least 100-fold, or expect an IC50 with no confidence
+        interval worth quoting.
+
+  WARN  Controls: every negative control sits in the same column.
+        If the plate drifts across that direction the drift lands entirely on
+        the controls, and the normalisation carries it into every sample.
+```
+
+It checks the things that ruin a plate quietly:
+
+- a dose range too narrow, or too few points, for a four-parameter curve to
+  have two defined ends
+- a combination matrix missing the single-agent arms that Bliss, Loewe, HSA
+  and ZIP all need, so the synergy matrix would come back empty
+- too few control wells for a Z' to mean anything, or controls lined up along
+  one row or column where plate drift lands entirely on them
+- sample wells on the outer ring when there is room inside
+- how small a difference the replicates can actually resolve
+- how much solvent the top dose implies, given your stock strength
+
+It exits non-zero when something needs fixing, so it can sit in a script that
+refuses to go on.
+
 Out comes the destination design that the transfer list reads, and a plate map
 to print and keep on the bench.
 

@@ -1652,3 +1652,172 @@ def test_plate_view_of_a_reading_shades_by_value():
     svg = plate_svg(wells, value="value")
     assert svg.startswith("<svg")
     assert ">low<" in svg and ">high<" in svg
+
+
+# ----------------------------------------------------------------- preflight
+
+def _plate(rows):
+    import pandas as pd
+    return pd.DataFrame(rows)
+
+
+def _controls(role_rows="FG", wells=12):
+    out = []
+    for i in range(wells):
+        out.append(dict(well=f"{role_rows[0]}{i + 2}", condition="DMSO",
+                        role="negative"))
+        out.append(dict(well=f"{role_rows[1]}{i + 2}", condition="BzCl",
+                        role="positive"))
+    return out
+
+
+def test_preflight_stops_a_dose_range_too_narrow_for_a_curve():
+    from anyplate.preflight import preflight
+    rows = [dict(well=f"{r}{i + 2}", condition="Compound A", dose=d, unit="uM",
+                 role="sample")
+            for i, d in enumerate([10, 15, 20, 25]) for r in "BCD"]
+    found = preflight(_plate(rows + _controls()))
+    narrow = [f for f in found.findings if "spans only" in f.says]
+    assert narrow and narrow[0].severity == "stop"
+    assert found.worst == "stop"
+
+
+def test_preflight_accepts_a_range_that_spans_a_curve():
+    from anyplate.preflight import preflight
+    rows = [dict(well=f"{r}{i + 2}", condition="Compound A", dose=d, unit="uM",
+                 role="sample")
+            for i, d in enumerate([0.01, 0.1, 1, 10, 100, 1000])
+            for r in "BCD"]
+    found = preflight(_plate(rows + _controls()), stock_mm=100.0)
+    assert not [f for f in found.findings if "spans only" in f.says]
+
+
+def test_preflight_stops_a_matrix_with_no_single_agent_arms():
+    from anyplate.preflight import preflight
+    rows = [dict(well=f"{chr(66 + i)}{j + 2}", condition="Drug A + Drug B",
+                 dose=a, unit="uM", dose_2=b, unit_2="uM", role="sample")
+            for i, a in enumerate([1, 3, 9, 27])
+            for j, b in enumerate([2, 6, 18, 54])]
+    found = preflight(_plate(rows + _controls("HI")))
+    alone = [f for f in found.findings if "on its own" in f.says]
+    assert alone and alone[0].severity == "stop"
+    # and it names the model families that cannot run without them
+    assert "Bliss" in alone[0].instead
+
+
+def test_preflight_passes_a_matrix_that_has_its_single_agents():
+    from anyplate.preflight import preflight
+    rows = []
+    for i, a in enumerate([1, 3, 9, 27]):
+        for j, b in enumerate([2, 6, 18, 54]):
+            rows.append(dict(well=f"{chr(66 + i)}{j + 2}",
+                             condition="Drug A + Drug B", dose=a, unit="uM",
+                             dose_2=b, unit_2="uM", role="sample"))
+    for i, a in enumerate([1, 3, 9, 27]):
+        rows.append(dict(well=f"J{i + 2}", condition="Drug A", dose=a,
+                         unit="uM", role="sample"))
+    for j, b in enumerate([2, 6, 18, 54]):
+        rows.append(dict(well=f"K{j + 2}", condition="Drug B", dose=b,
+                         unit="uM", role="sample"))
+    found = preflight(_plate(rows + _controls("HI")))
+    assert not [f for f in found.findings if "on its own" in f.says]
+    assert not [f for f in found.findings if "no matching single-agent" in f.says]
+
+
+def test_preflight_stops_a_plate_with_no_controls():
+    from anyplate.preflight import preflight
+    rows = [dict(well=f"C{i + 2}", condition="Compound A", dose=d, unit="uM",
+                 role="sample")
+            for i, d in enumerate([0.01, 0.1, 1, 10, 100, 1000])]
+    found = preflight(_plate(rows))
+    missing = [f for f in found.findings if "control wells" in f.says]
+    assert len(missing) == 2
+    assert all(f.severity == "stop" for f in missing)
+
+
+def test_preflight_catches_solvent_overload():
+    from anyplate.preflight import preflight
+    rows = [dict(well=f"{r}{i + 2}", condition="Compound A", dose=d, unit="uM",
+                 role="sample")
+            for i, d in enumerate([0.3, 3, 30, 300]) for r in "BCD"]
+    found = preflight(_plate(rows + _controls()), stock_mm=10.0)
+    solvent = [f for f in found.findings if f.about == "Solvent"]
+    assert solvent and solvent[0].severity == "stop"
+    assert "3.0 per cent" in solvent[0].says
+    # a stronger stock fixes it, and the check says so
+    better = preflight(_plate(rows + _controls()), stock_mm=100.0)
+    assert not [f for f in better.findings if f.about == "Solvent"]
+
+
+def test_preflight_catches_controls_bunched_in_one_line():
+    from anyplate.preflight import preflight
+    rows = [dict(well=f"D{i + 2}", condition="Compound A", dose=d, unit="uM",
+                 role="sample")
+            for i, d in enumerate([0.01, 0.1, 1, 10, 100, 1000])]
+    found = preflight(_plate(rows + _controls()), stock_mm=100.0)
+    bunched = [f for f in found.findings if "same row" in f.says]
+    assert len(bunched) == 2 and all(f.severity == "warn" for f in bunched)
+
+
+def test_preflight_reports_what_the_replicates_can_resolve():
+    from anyplate.preflight import preflight
+    rows = [dict(well=f"{r}{i + 2}", condition="Compound A", dose=d, unit="uM",
+                 role="sample")
+            for i, d in enumerate([0.01, 0.1, 1, 10, 100, 1000])
+            for r in "BCD"]
+    found = preflight(_plate(rows + _controls()), stock_mm=100.0)
+    power = [f for f in found.findings if f.about == "Replicates"]
+    assert power and "23 per cent" in power[0].says
+
+
+def test_preflight_passes_a_properly_designed_plate():
+    """A plate with nothing wrong with it must come back with nothing wrong."""
+    from anyplate.preflight import preflight
+    rows = [dict(well=f"{r}{i + 2}", condition="Compound A", dose=d, unit="uM",
+                 role="sample")
+            for i, d in enumerate([0.03, 0.3, 3, 30, 100]) for r in "BCD"]
+    # controls scattered over rows and columns, not lined up along one
+    spread = [("E", 2), ("E", 9), ("F", 4), ("F", 11), ("G", 6), ("G", 3),
+              ("H", 8), ("H", 5), ("I", 10), ("I", 7), ("J", 3), ("J", 9)]
+    for index, (row, column) in enumerate(spread):
+        rows.append(dict(well=f"{row}{column}", condition="DMSO",
+                         role="negative"))
+        rows.append(dict(well=f"{row}{column + 1}", condition="BzCl",
+                         role="positive"))
+    clean = preflight(_plate(rows), stock_mm=100.0)
+    assert clean.worst in {"note", "clear"}, [f.line() for f in clean.ordered]
+    assert "fix" not in clean.verdict.lower()
+
+
+def test_the_design_engine_keeps_samples_off_the_plate_edge():
+    """anyplate's own layouts must pass anyplate's own pre-flight."""
+    from anyplate.preflight import preflight
+    wells = _designed_plate()
+    found = preflight(wells)
+    on_edge = [f for f in found.findings
+               if f.about == "Plate edge" and "sample wells sit" in f.says]
+    assert not on_edge, on_edge[0].says if on_edge else ""
+
+
+def test_an_assumed_matrix_shrinks_to_the_doses_available():
+    from anyplate.design import understand, build_design
+    plan, _ = understand(
+        "Compound A from 25 uM, four points. Cross it with Compound B from "
+        "20 uM, four points. 96 plate, two wells each, DMSO.")
+    design = build_design(plan)           # must not raise
+    assert design.used > 0
+    assert plan.combinations[0].rows == 4
+    assert any("only reach 4 by 4" in n for n in design.notes)
+
+
+def test_an_explicit_matrix_size_is_held_to():
+    from anyplate.design import DesignError, understand, build_design
+    plan, _ = understand(
+        "Compound A from 25 uM, four points. Cross it with Compound B from "
+        "20 uM, four points, 6 by 6 matrix. 96 plate.")
+    try:
+        build_design(plan)
+    except DesignError as trouble:
+        assert "4 x 4" in str(trouble)   # it says what would fit
+    else:
+        raise AssertionError("an explicit 6 by 6 should not silently shrink")
