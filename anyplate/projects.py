@@ -42,7 +42,10 @@ def safe_name(name: str) -> str:
     Keeps the name readable rather than hashing it, because the whole point is
     that the folder can be found in Finder.
     """
-    cleaned = re.sub(r"[^\w\s.-]", "", str(name), flags=re.UNICODE).strip()
+    # Only the characters an operating system genuinely refuses. Stripping
+    # anything else quietly renames the project the user asked for, and the
+    # name is also the folder they will go looking for in Finder.
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", str(name)).strip()
     cleaned = re.sub(r"\s+", " ", cleaned).strip(". ")
     if not cleaned:
         raise ProjectError("A project needs a name with at least one letter or number.")

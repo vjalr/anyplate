@@ -210,9 +210,20 @@ def check_plate(data: pd.DataFrame, plate: str) -> PlateReport:
                                  else f", above the usual {CONTROL_CV_WARN:.0f}% limit.")))
 
     # Edge effects: compare like with like, using whichever role has most wells.
-    if len(plate_data) >= 24:
-        busiest = roles.value_counts().idxmax() if len(roles) else "sample"
-        same_role = plate_data[roles == busiest]
+    # Wells the plate map does not name are left out. A design that
+    # deliberately keeps its outer wells empty would otherwise be compared
+    # against buffer and warned about an edge effect it does not have.
+    mapped = plate_data
+    mapped_roles = roles
+    if "condition" in plate_data.columns:
+        named = plate_data["condition"].notna()
+        mapped = plate_data[named]
+        mapped_roles = roles[named]
+    if len(mapped) >= 24:
+        plate_data_for_edges = mapped
+        busiest = (mapped_roles.value_counts().idxmax()
+                   if len(mapped_roles) else "sample")
+        same_role = plate_data_for_edges[mapped_roles == busiest]
         if len(same_role) >= 12:
             edge = same_role.loc[_edge_wells(same_role), "value"].to_numpy(dtype=float)
             inside = same_role.loc[~_edge_wells(same_role), "value"].to_numpy(dtype=float)

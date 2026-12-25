@@ -25,12 +25,17 @@ from . import __version__
 from .fit import curve_points
 from .read import index_to_row_label
 
-INK = "#24211D"
-MUTED = "#7A736A"
-PAPER = "#FBF9F5"
-LINE = "#E3DDD3"
+INK = "#15191B"
+MUTED = "#7B8489"
+PAPER = "#FAF8F4"
+LINE = "#E7E2D9"
 SERIES = ["#8A4F33", "#4E6B5F", "#5F574D", "#A8743F", "#3F5C6B", "#7C5C7E"]
-ACCENT = "#8A4F33"
+ACCENT = "#8A6A45"
+DEEP = "#1F4D3F"
+FAINT = "#A8AFB3"
+HAIR = "#F0ECE4"
+SERIF = ('"Iowan Old Style","Palatino Linotype",Palatino,'
+         '"Book Antiqua",Georgia,serif')
 VERDICT_COLOUR = {"pass": "#4E6B5F", "warn": "#B07C2A", "fail": "#A8453A"}
 
 
@@ -247,27 +252,44 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
 <html lang="en"><head><meta charset="utf-8">
 <title>anyplate report - {html.escape(Path(source).name)}</title>
 <style>
- body{{background:{PAPER};color:{INK};font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-      max-width:900px;margin:0 auto;padding:40px 24px 80px}}
- h1{{font-size:26px;margin:0 0 4px}} h2{{font-size:18px;margin:36px 0 12px;
-      border-bottom:1px solid {LINE};padding-bottom:6px}}
- .sub{{color:{MUTED};margin:0 0 24px}}
- .verdict{{display:inline-block;padding:10px 16px;border-radius:8px;font-weight:600;
-      color:#fff;background:{VERDICT_COLOUR[worst]};margin-bottom:8px}}
- table{{border-collapse:collapse;width:100%;font-size:14px;margin:8px 0}}
- th,td{{text-align:left;padding:7px 10px;border-bottom:1px solid {LINE};vertical-align:top}}
- th{{color:{MUTED};font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em}}
- figure{{margin:20px 0}} img{{max-width:100%;border:1px solid {LINE};border-radius:8px}}
- footer{{margin-top:48px;color:{MUTED};font-size:13px;border-top:1px solid {LINE};padding-top:16px}}
- code{{background:#EFEAE1;padding:1px 5px;border-radius:4px;font-size:13px}}
- .plotbox{{border:1px solid {LINE};border-radius:10px;padding:14px 16px 10px;margin:20px 0;
-      background:#fff}}
+ html{{-webkit-font-smoothing:antialiased}}
+ body{{background:{PAPER};color:#3C4347;
+      font:400 15.5px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+      max-width:940px;margin:0 auto;padding:56px 32px 96px}}
+ h1{{font-family:{SERIF};font-weight:400;font-size:34px;line-height:1.15;
+      color:{INK};margin:0 0 6px;letter-spacing:-.012em}}
+ h2{{font:600 13px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      letter-spacing:.14em;text-transform:uppercase;color:{FAINT};
+      margin:46px 0 16px;padding:0;border:0}}
+ h3{{font-family:{SERIF};font-weight:400;font-size:20px;color:{INK};
+      margin:26px 0 8px}}
+ .sub{{color:{MUTED};margin:0 0 22px;font-size:15px}}
+ .verdict{{display:inline-block;padding:9px 18px;border-radius:999px;
+      font:600 13px/1.4 inherit;color:#fff;
+      background:{VERDICT_COLOUR[worst]};margin-bottom:10px;
+      letter-spacing:.01em}}
+ table{{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}}
+ th{{text-align:left;font:600 10.5px/1 inherit;letter-spacing:.14em;
+      text-transform:uppercase;color:{FAINT};padding:0 12px 11px 0;
+      border-bottom:1px solid {LINE}}}
+ td{{text-align:left;padding:13px 12px 13px 0;border-bottom:1px solid {HAIR};
+      vertical-align:top}}
+ tr:last-child td{{border-bottom:0}}
+ figure{{margin:22px 0}}
+ img{{max-width:100%;border:1px solid {LINE};border-radius:10px;background:#fff}}
+ footer{{margin-top:56px;color:{FAINT};font-size:12.5px;
+      border-top:1px solid {LINE};padding-top:20px;line-height:1.7}}
+ code{{background:{HAIR};padding:2px 6px;border-radius:5px;
+      font:13px ui-monospace,"SF Mono",Menlo,monospace}}
+ .plotbox{{border:1px solid {LINE};border-radius:12px;padding:20px 22px 14px;
+      margin:22px 0;background:#fff;
+      box-shadow:0 1px 2px rgba(21,25,27,.03),0 8px 24px -16px rgba(21,25,27,.10)}}
  .plothead{{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:6px}}
  .plothead .hint{{color:{MUTED};font-size:12.5px}}
  .plotbtns{{margin-left:auto;display:flex;gap:6px}}
  .plotbtns button{{border:1px solid {LINE};background:{PAPER};color:{INK};
       border-radius:6px;padding:4px 10px;font:500 12px/1 inherit;cursor:pointer}}
- .plotbtns button:hover{{border-color:{ACCENT}}}
+ .plotbtns button:hover{{border-color:{DEEP};color:{DEEP}}}
  #ap-plot{{width:100%;height:auto;display:block}}
  #ap-legend{{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:4px 14px}}
  #ap-legend li{{display:flex;align-items:center;gap:6px;cursor:pointer;
@@ -279,7 +301,7 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
       flex:none;cursor:pointer}}
  #ap-legend .only{{border:0;background:none;color:{MUTED};font:inherit;font-size:11px;
       cursor:pointer;text-decoration:underline;padding:0 2px}}
- #ap-legend .only:hover{{color:{ACCENT}}}
+ #ap-legend .only:hover{{color:{DEEP}}}
  .grid{{display:flex;flex-wrap:wrap;gap:10px}}
  .grid figure{{margin:0;flex:0 0 auto}}
  .grid img{{max-width:330px;height:auto}}

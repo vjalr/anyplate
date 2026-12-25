@@ -13,7 +13,10 @@ import pandas as pd
 
 from .layout import split_label
 
-SIMULATED_HEADER = ("SIMULATED DATA - made by anyplate for practice. "
+# Short, because the reader takes this as the plate's name and it then heads
+# every row of every table in the report.
+SIMULATED_HEADER = "Practice plate (SIMULATED)"
+SIMULATED_NOTICE = ("SIMULATED DATA - invented by anyplate for practice. "
                     "These are not measurements.")
 
 
@@ -189,11 +192,31 @@ def simulate_reading(plate_map: pd.DataFrame, *, seed: int = 11,
     return reading
 
 
-def as_grid(reading: pd.DataFrame) -> pd.DataFrame:
-    """The reading shaped like the plate, the way an instrument exports it."""
-    rows = sorted({w[0] for w in reading["well"]})
-    columns = sorted({int(w[1:]) for w in reading["well"]})
-    grid = pd.DataFrame("", index=rows, columns=columns, dtype=object)
+PLATE_SHAPES = ((6, (2, 3)), (12, (3, 4)), (24, (4, 6)), (96, (8, 12)),
+                (384, (16, 24)), (1536, (32, 48)))
+
+
+def as_grid(reading: pd.DataFrame, blank: int = 1800) -> pd.DataFrame:
+    """The reading shaped like the plate, the way an instrument exports it.
+
+    Every well of the plate, not only the ones the design uses. A reader
+    measures the whole plate whatever is in it, and a grid that starts at row
+    B column 2 because the outer wells were left empty is not a file any
+    instrument would produce - nor one a reader can recognise.
+    """
+    used_rows = {w[0] for w in reading["well"]}
+    used_columns = {int(w[1:]) for w in reading["well"]}
+    deepest = max(ord(r) - 64 for r in used_rows)
+    widest = max(used_columns)
+    for _size, (rows_n, columns_n) in PLATE_SHAPES:
+        if deepest <= rows_n and widest <= columns_n:
+            break
+    else:                                   # bigger than any standard plate
+        rows_n, columns_n = deepest, widest
+
+    rows = [chr(64 + n) for n in range(1, rows_n + 1)]
+    columns = list(range(1, columns_n + 1))
+    grid = pd.DataFrame(blank, index=rows, columns=columns, dtype=int)
     for _, row in reading.iterrows():
         grid.loc[row["well"][0], int(row["well"][1:])] = int(row["value"])
     return grid
@@ -201,8 +224,13 @@ def as_grid(reading: pd.DataFrame) -> pd.DataFrame:
 
 def write_practice_reading(plate_map: pd.DataFrame, path, **kwargs):
     """Write a practice reading, with its first line saying it is invented."""
-    grid = as_grid(simulate_reading(plate_map, **kwargs))
-    lines = [SIMULATED_HEADER, ""]
+    reading = simulate_reading(plate_map, **kwargs)
+    rng = np.random.default_rng(kwargs.get("seed", 11) + 1)
+    grid = as_grid(reading, blank=int(rng.normal(1800, 60)))
+    # The notice first and the short name last: the reader takes the line
+    # nearest the grid as the plate's name, and that name heads every row of
+    # every table in the report.
+    lines = [SIMULATED_NOTICE, SIMULATED_HEADER, ""]
     lines.append("," + ",".join(str(c) for c in grid.columns))
     for label, row in grid.iterrows():
         lines.append(str(label) + "," + ",".join(str(v) for v in row.tolist()))

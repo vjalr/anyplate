@@ -1364,7 +1364,9 @@ def test_a_practice_reading_can_be_analysed_end_to_end(tmp_path):
     _own_design(tmp_path)
     plate_map = read_layout(tmp_path / "plate_map.csv")
     path = write_practice_reading(plate_map, tmp_path / "reading.csv")
-    assert "SIMULATED" in path.read_text(encoding="utf-8").splitlines()[0]
+    head = path.read_text(encoding="utf-8").splitlines()
+    assert "not measurements" in head[0]
+    assert "SIMULATED" in head[1] and len(head[1]) < 40   # becomes the plate name
 
     wells = apply_layout(read_plate(path).data, plate_map)
     checks = {row["check"]: row for report in check_all(wells)
@@ -1448,3 +1450,54 @@ def test_a_control_named_in_passing_still_reaches_the_plate_map():
     labels = set(design.wells["label"].astype(str))
     assert "BzCl" in labels
     assert "positive" not in labels
+
+
+def test_a_practice_reading_covers_the_whole_plate(tmp_path):
+    """An instrument reads every well, including the ones left empty."""
+    from anyplate.design import build_design, understand, write_plate_map
+    from anyplate.layout import read_layout
+    from anyplate.practice import write_practice_reading
+    from anyplate.read import read_plate
+
+    plan, _ = understand(
+        "Drug Alpha from 30 uM, 7 doses, 3-fold. Drug Beta from 8 uM, 7 doses, "
+        "3-fold. Cross them 5 by 5. 384 plate, three wells each. DMSO and "
+        "untreated and BzCl. Keep the outer wells empty.")
+    write_plate_map(build_design(plan), tmp_path / "plate_map.csv")
+    plate_map = read_layout(tmp_path / "plate_map.csv")
+    path = write_practice_reading(plate_map, tmp_path / "reading.csv")
+
+    plate = read_plate(path)             # must be readable at all
+    assert len(plate.data) == 384        # not only the wells in use
+    assert plate.plate_size == 384
+
+
+def test_empty_outer_wells_are_not_called_an_edge_effect(tmp_path):
+    from anyplate.design import build_design, understand, write_plate_map
+    from anyplate.fit import normalise
+    from anyplate.layout import apply_layout, read_layout
+    from anyplate.practice import write_practice_reading
+    from anyplate.qc import check_all
+    from anyplate.read import read_plate
+
+    plan, _ = understand(
+        "Drug Alpha from 30 uM, 7 doses, 3-fold. Drug Beta from 8 uM, 7 doses, "
+        "3-fold. Cross them 5 by 5. 384 plate, three wells each. DMSO and "
+        "untreated and BzCl. Keep the outer wells empty.")
+    write_plate_map(build_design(plan), tmp_path / "plate_map.csv")
+    plate_map = read_layout(tmp_path / "plate_map.csv")
+    path = write_practice_reading(plate_map, tmp_path / "reading.csv",
+                                  edge_effect=0.0)
+    wells = normalise(apply_layout(read_plate(path).data, plate_map))
+    edges = [row for report in check_all(wells)
+             for row in report.as_table().to_dict("records")
+             if row["check"] == "Edge effect"]
+    # with no edge effect simulated, the empty outer wells must not invent one
+    assert all(abs(row["value"]) < 15 for row in edges), edges
+
+
+def test_a_project_name_keeps_its_punctuation():
+    from anyplate.projects import safe_name
+    assert safe_name("Resistance screen, plate 1") == "Resistance screen, plate 1"
+    assert safe_name("Screen (v2) & more") == "Screen (v2) & more"
+    assert "/" not in safe_name("A/B test")

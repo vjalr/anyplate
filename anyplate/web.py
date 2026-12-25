@@ -33,57 +33,149 @@ from .transfer import (TransferError, plan_transfers,
                        read_destination_design, read_source_plate)
 
 STYLE = """
- :root{--paper:#FBF9F5;--ink:#1F2421;--muted:#6E736D;--line:#E4E0D7;
-       --accent:#2F5D50;--warm:#8A4F33;--ok:#2F5D50;--warn:#9A6B1E}
+ :root{
+   --paper:#FAF8F4; --card:#FFFFFF; --ink:#15191B; --body:#3C4347;
+   --muted:#7B8489; --faint:#A8AFB3; --line:#E7E2D9; --hair:#F0ECE4;
+   --accent:#1F4D3F; --accent-soft:#EDF2EF; --bronze:#8A6A45;
+   --warn:#946A1C; --warn-soft:#FBF5E8; --bad:#8C4A2F;
+   --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif;
+   --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+   --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+ }
  *{box-sizing:border-box}
- body{margin:0;background:var(--paper);color:var(--ink);
-   font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
- a{color:var(--accent)}
- .bar{border-bottom:1px solid var(--line);background:#fff}
- .bar .in{max-width:1000px;margin:0 auto;padding:14px 24px;display:flex;
-   align-items:center;gap:14px;flex-wrap:wrap}
- .bar strong{font-size:17px}
- .bar .crumb{color:var(--muted)}
- .wrap{max-width:1000px;margin:0 auto;padding:26px 24px 70px}
- h1{font-size:25px;margin:0 0 4px} h2{font-size:17px;margin:30px 0 10px;
-   border-bottom:1px solid var(--line);padding-bottom:6px}
- .sub{color:var(--muted);margin:0 0 20px}
- .card{background:#fff;border:1px solid var(--line);border-radius:12px;
-   padding:18px;margin-bottom:14px}
- .card h3{margin:0 0 4px;font-size:16px}
- .card p.hint{color:var(--muted);font-size:13.5px;margin:0 0 12px}
- label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
- input[type=text],textarea,select{width:100%;padding:10px 12px;font:inherit;
-   border:1px solid var(--line);border-radius:8px;background:var(--paper);
-   color:var(--ink)}
- textarea{min-height:130px;resize:vertical;line-height:1.55}
- input[type=file]{font:inherit;font-size:13.5px}
- button{font:inherit;cursor:pointer;background:var(--accent);color:#fff;border:0;
-   padding:10px 18px;border-radius:8px;font-weight:600}
- button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);
+ html{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+ body{margin:0;background:var(--paper);color:var(--body);
+   font:400 15.5px/1.65 var(--sans);font-feature-settings:"kern" 1,"liga" 1}
+ ::selection{background:var(--accent-soft)}
+ a{color:var(--accent);text-decoration:none;border-bottom:1px solid transparent;
+   transition:border-color .15s}
+ a:hover{border-bottom-color:var(--accent)}
+ h1,h2,h3{font-family:var(--serif);font-weight:400;color:var(--ink);margin:0;
+   letter-spacing:-.012em}
+
+ /* masthead */
+ .masthead{background:var(--card);border-bottom:1px solid var(--line)}
+ .masthead .in{max-width:1060px;margin:0 auto;padding:0 32px;height:62px;
+   display:flex;align-items:center;gap:16px}
+ .wordmark{font-family:var(--serif);font-size:20px;color:var(--ink);
+   letter-spacing:-.02em;border:0}
+ .wordmark:hover{border:0}
+ .rule{width:1px;height:20px;background:var(--line)}
+ .crumb{font-size:14px;color:var(--muted);letter-spacing:.01em}
+ .masthead .right{margin-left:auto;font-size:13.5px}
+ .masthead .right a{color:var(--muted)}
+ .masthead .right a:hover{color:var(--accent)}
+
+ .sheet{max-width:1060px;margin:0 auto;padding:40px 32px 96px}
+ .eyebrow{font:600 10.5px/1 var(--sans);letter-spacing:.17em;text-transform:uppercase;
+   color:var(--faint);margin:0 0 14px}
+
+ /* page heads */
+ .head h1{font-size:34px;line-height:1.15}
+ .head .lede{color:var(--muted);margin:10px 0 0;max-width:62ch;font-size:16px}
+ .head .meta{font:12px/1 var(--mono);color:var(--faint);margin:14px 0 0;
+   letter-spacing:.01em}
+ .divider{height:1px;background:var(--line);margin:34px 0 30px}
+
+ /* the workflow rail */
+ .rail{display:flex;gap:0;margin:0 0 34px;border:1px solid var(--line);
+   border-radius:12px;overflow:hidden;background:var(--card)}
+ .rail a{flex:1;display:block;padding:14px 16px;border:0;border-right:1px solid var(--hair);
+   color:var(--muted);transition:background .15s,color .15s;position:relative}
+ .rail a:last-child{border-right:0}
+ .rail a:hover{background:var(--paper);border-bottom:0}
+ .rail a .n{font:600 10.5px/1 var(--mono);letter-spacing:.1em;color:var(--faint);
+   display:block;margin-bottom:6px}
+ .rail a .t{font-size:13.8px;color:var(--body);display:block;line-height:1.35}
+ .rail a.on{background:var(--accent)}
+ .rail a.on .n{color:rgba(255,255,255,.55)}
+ .rail a.on .t{color:#fff}
+ .rail a .tick{position:absolute;top:13px;right:14px;width:14px;height:14px;
+   border-radius:50%;background:var(--accent-soft);color:var(--accent);
+   font:600 9px/14px var(--sans);text-align:center}
+ .rail a.on .tick{background:rgba(255,255,255,.2);color:#fff}
+ @media(max-width:820px){.rail{flex-wrap:wrap}.rail a{flex:1 1 45%}}
+
+ /* cards */
+ .card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+   padding:26px 28px;margin:0 0 16px;
+   box-shadow:0 1px 2px rgba(21,25,27,.03),0 8px 24px -16px rgba(21,25,27,.10)}
+ .card h3{font-size:19px;margin:0 0 6px}
+ .card .hint{color:var(--muted);font-size:14px;margin:0 0 18px;max-width:64ch}
+ .card + .card{margin-top:16px}
+
+ label{display:block;font:600 10.5px/1 var(--sans);letter-spacing:.14em;
+   text-transform:uppercase;color:var(--faint);margin:0 0 7px}
+ label.plain{text-transform:none;letter-spacing:0;font-size:14px;font-weight:400;
+   color:var(--body);display:flex;gap:9px;align-items:flex-start}
+ .field + .field{margin-top:18px}
+ input[type=text],textarea,select{width:100%;padding:12px 14px;font:inherit;
+   color:var(--ink);background:var(--paper);border:1px solid var(--line);
+   border-radius:9px;transition:border-color .15s,box-shadow .15s}
+ input[type=text]:focus,textarea:focus{outline:0;border-color:var(--accent);
+   box-shadow:0 0 0 3px var(--accent-soft)}
+ textarea{min-height:168px;resize:vertical;line-height:1.7;font-size:15.5px}
+ input[type=file]{font:13.5px var(--sans);color:var(--muted);padding:9px 0}
+ input[type=file]::file-selector-button{font:inherit;margin-right:12px;
+   padding:8px 14px;border:1px solid var(--line);border-radius:7px;
+   background:var(--paper);color:var(--ink);cursor:pointer}
+ input[type=file]::file-selector-button:hover{border-color:var(--accent);
+   color:var(--accent)}
+
+ button{font:600 14.5px var(--sans);cursor:pointer;background:var(--accent);
+   color:#fff;border:1px solid var(--accent);padding:11px 22px;border-radius:9px;
+   transition:transform .08s,box-shadow .15s,background .15s;
+   box-shadow:0 1px 2px rgba(21,25,27,.10)}
+ button:hover{box-shadow:0 2px 10px -2px rgba(31,77,63,.4)}
+ button:active{transform:translateY(1px)}
+ button.quiet{background:var(--card);color:var(--ink);border-color:var(--line);
    font-weight:500}
- button.danger{background:transparent;color:var(--warm);border:1px solid var(--line);
-   font-weight:500}
- .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
- table{border-collapse:collapse;width:100%;font-size:14px}
- th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);
-   vertical-align:top}
- th{color:var(--muted);font-size:11.5px;text-transform:uppercase;letter-spacing:.05em}
- .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 18px}
- .tabs a{padding:8px 14px;border:1px solid var(--line);border-radius:999px;
-   text-decoration:none;color:var(--ink);font-size:14px;background:#fff}
- .tabs a.on{background:var(--accent);border-color:var(--accent);color:#fff}
- .note{background:#fff;border:1px solid var(--line);border-left:3px solid var(--accent);
-   border-radius:8px;padding:12px 14px;margin:12px 0;font-size:14px}
- .note.bad{border-left-color:var(--warm)}
- .note ul{margin:6px 0 0;padding-left:18px}
- .files li{margin-bottom:5px}
- .pill{display:inline-block;background:var(--paper);border:1px solid var(--line);
-   border-radius:999px;padding:2px 9px;font-size:12px;color:var(--muted)}
- footer{color:var(--muted);font-size:13px;border-top:1px solid var(--line);
-   margin-top:36px;padding-top:14px}
- iframe{width:100%;height:78vh;border:1px solid var(--line);border-radius:10px;
-   background:#fff}
+ button.quiet:hover{border-color:var(--accent);color:var(--accent);box-shadow:none}
+ button.plain{background:none;border:0;color:var(--bronze);padding:6px 0;
+   font-weight:500;font-size:13.5px;box-shadow:none}
+ button.plain:hover{color:var(--bad);box-shadow:none}
+ .actions{display:flex;gap:11px;align-items:center;margin-top:22px;flex-wrap:wrap}
+
+ /* messages */
+ .note{background:var(--card);border:1px solid var(--line);border-left:2px solid var(--accent);
+   border-radius:10px;padding:18px 22px;margin:0 0 24px}
+ .note .lead{color:var(--ink);font-size:15px;margin:0}
+ .note ul{margin:12px 0 0;padding:0;list-style:none}
+ .note li{position:relative;padding:4px 0 4px 18px;font-size:14px;color:var(--body)}
+ .note li:before{content:"";position:absolute;left:0;top:13px;width:5px;height:5px;
+   border-radius:50%;background:var(--faint)}
+ .note.bad{border-left-color:var(--bad)}
+ .note.bad .lead{color:var(--bad)}
+
+ /* tables and lists */
+ table{border-collapse:collapse;width:100%;font-size:14.5px}
+ th{font:600 10.5px/1 var(--sans);letter-spacing:.14em;text-transform:uppercase;
+   color:var(--faint);text-align:left;padding:0 0 12px;border-bottom:1px solid var(--line)}
+ td{padding:16px 0;border-bottom:1px solid var(--hair);vertical-align:top}
+ tr:last-child td{border-bottom:0}
+ td .name{font-family:var(--serif);font-size:18px;color:var(--ink)}
+ .tally{font:12px var(--mono);color:var(--faint);letter-spacing:.02em;margin-top:5px}
+ .stamp{font:12.5px var(--mono);color:var(--muted);white-space:nowrap}
+
+ .files{list-style:none;padding:0;margin:0}
+ .files li{display:flex;align-items:baseline;gap:12px;padding:11px 0;
+   border-bottom:1px solid var(--hair)}
+ .files li:last-child{border-bottom:0}
+ .files a{font-size:14.5px}
+ .files .size{font:11.5px var(--mono);color:var(--faint);margin-left:auto;
+   white-space:nowrap}
+ .empty{color:var(--faint);font-size:14px;font-style:italic;margin:0;padding:6px 0}
+
+ h2.section{font-size:13px;font-family:var(--sans);font-weight:600;
+   letter-spacing:.14em;text-transform:uppercase;color:var(--faint);
+   margin:36px 0 14px}
+
+ iframe{width:100%;height:78vh;border:1px solid var(--line);border-radius:12px;
+   background:var(--card)}
+
+ footer{margin-top:64px;padding-top:22px;border-top:1px solid var(--line);
+   color:var(--faint);font-size:12.5px;display:flex;gap:10px;flex-wrap:wrap}
+ footer .dot{color:var(--line)}
 """
 
 TABS = (("design", "Design the plate"), ("plates", "Source and destination"),
@@ -92,20 +184,25 @@ TABS = (("design", "Design the plate"), ("plates", "Source and destination"),
 
 
 def _page(title: str, body: str, crumb: str = "") -> bytes:
+    trail = (f'<span class="rule"></span><span class="crumb">{crumb}</span>'
+             if crumb else "")
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} - anyplate</title><style>{STYLE}</style></head><body>
-<div class="bar"><div class="in"><strong>anyplate</strong>
-<span class="crumb">{crumb}</span>
-<span style="margin-left:auto"><a href="/">All projects</a></span></div></div>
-<div class="wrap">{body}
-<footer>anyplate {html.escape(__version__)} &middot; running on this computer.
-Nothing is uploaded. Your projects are folders you can open yourself.</footer>
+<title>{html.escape(title)} &middot; anyplate</title><style>{STYLE}</style></head>
+<body>
+<div class="masthead"><div class="in">
+  <a class="wordmark" href="/">anyplate</a>{trail}
+  <span class="right"><a href="/">All projects</a></span>
+</div></div>
+<div class="sheet">{body}
+<footer><span>anyplate {html.escape(__version__)}</span><span class="dot">&middot;</span>
+<span>running on this computer</span><span class="dot">&middot;</span>
+<span>nothing is uploaded</span></footer>
 </div></body></html>""".encode("utf-8")
 
 
 def _note(text: str, items: list[str] | None = None, bad: bool = False) -> str:
-    inner = html.escape(text)
+    inner = f'<p class="lead">{html.escape(text)}</p>'
     if items:
         inner += "<ul>" + "".join(f"<li>{html.escape(i)}</li>" for i in items) + "</ul>"
     return f'<div class="note{" bad" if bad else ""}">{inner}</div>'
@@ -139,139 +236,178 @@ def _projects_page(shop: Workspace, message: str = "") -> bytes:
     rows = ""
     for one in projects:
         counts = one.summary()
-        pills = " ".join(f'<span class="pill">{n} {s}</span>'
-                         for s, n in counts.items() if n)
-        rows += (f'<tr><td><a href="/p/{quote(one.name)}"><strong>'
-                 f'{html.escape(one.name)}</strong></a><br>{pills or ""}</td>'
-                 f'<td>{html.escape((one.changed or "")[:16].replace("T", " "))}</td>'
-                 f'<td><form method="post" action="/delete" '
-                 f'onsubmit="return confirm('
-                 f'&quot;Delete {html.escape(one.name)} and everything in it? '
-                 f'This cannot be undone.&quot;)">'
-                 f'<input type="hidden" name="name" value="{html.escape(one.name)}">'
-                 f'<button class="danger">Delete</button></form></td></tr>')
+        total = sum(counts.values())
+        tally = (" &middot; ".join(f"{n} {s}" for s, n in counts.items() if n)
+                 if total else "nothing in it yet")
+        when = (one.changed or one.created or "")[:16].replace("T", " at ")
+        rows += (
+            f'<tr><td><a class="name" href="/p/{quote(one.name)}">'
+            f'{html.escape(one.name)}</a>'
+            + (f'<div style="color:var(--muted);font-size:14px;margin-top:3px">'
+               f'{html.escape(one.note)}</div>' if one.note else "")
+            + f'<div class="tally">{tally}</div></td>'
+            f'<td class="stamp">{html.escape(when)}</td>'
+            f'<td style="text-align:right"><form method="post" action="/delete" '
+            f'onsubmit="return confirm('
+            f'&quot;Delete {html.escape(one.name)} and everything in it? '
+            f'This cannot be undone.&quot;)">'
+            f'<input type="hidden" name="name" value="{html.escape(one.name)}">'
+            f'<button class="plain">Delete</button></form></td></tr>')
 
-    table = (f'<table><tr><th>Project</th><th>Last changed</th><th></th></tr>'
-             f'{rows}</table>' if rows else
-             '<p class="sub">No projects yet. Make the first one below.</p>')
+    listing = (f'<table><tr><th>Project</th><th>Last worked on</th><th></th></tr>'
+               f'{rows}</table>'
+               if rows else
+               '<p class="empty">No projects yet. The first one starts below.</p>')
 
-    body = f"""<h1>Your projects</h1>
-<p class="sub">Each one is a folder in {html.escape(str(shop.home))}, kept between
-sessions. Open it in Finder whenever you like.</p>
+    body = f"""<div class="head">
+<p class="eyebrow">Workspace</p>
+<h1>Your projects</h1>
+<p class="lede">An experiment from the idea to the figure. Each project is an
+ordinary folder on this computer, so it can be copied, shared or opened in
+Finder without anyplate.</p>
+<p class="meta">{html.escape(str(shop.home))}</p>
+</div>
+<div class="divider"></div>
 {message}
-{table}
-<div class="card"><h3>Start a new project</h3>
-<p class="hint">Name it after the experiment, the way you would name a folder.</p>
+{listing}
+<h2 class="section">Start something new</h2>
+<div class="card">
 <form method="post" action="/new">
- <label for="name">Name</label>
- <input type="text" id="name" name="name" placeholder="Resistance screen, plate 1" required>
- <label for="note">What is it for (optional)</label>
- <input type="text" id="note" name="note" placeholder="Two drugs, 6 by 6 matrix, 384-well">
- <div class="row" style="margin-top:14px"><button>Create</button></div>
+ <div class="field"><label for="name">Project name</label>
+ <input type="text" id="name" name="name"
+        placeholder="Resistance screen, plate 1" required></div>
+ <div class="field"><label for="note">What it is for &mdash; optional</label>
+ <input type="text" id="note" name="note"
+        placeholder="Two compounds, 6 by 6 matrix, 384-well"></div>
+ <div class="actions"><button>Create project</button></div>
 </form></div>"""
     return _page("Projects", body)
 
 
 def _project_page(project: Project, tab: str, message: str = "") -> bytes:
-    tabs = "".join(
-        f'<a class="{"on" if key == tab else ""}" '
-        f'href="/p/{quote(project.name)}?tab={key}">{html.escape(label)}</a>'
-        for key, label in TABS)
+    counts = project.summary()
+    rail = ""
+    for number, (key, label) in enumerate(TABS, start=1):
+        done = counts.get(key, 0) > 0
+        rail += (f'<a class="{"on" if key == tab else ""}" '
+                 f'href="/p/{quote(project.name)}?tab={key}">'
+                 f'<span class="n">{number:02d}</span>'
+                 f'<span class="t">{html.escape(label)}</span>'
+                 + ('<span class="tick">&#10003;</span>' if done else "")
+                 + '</a>')
 
     def listing(section: str) -> str:
         files = project.files(section)
         if not files:
-            return '<p class="hint">Nothing here yet.</p>'
-        items = "".join(
-            f'<li><a href="/p/{quote(project.name)}/file?path='
-            f'{quote(str(f.relative_to(project.folder)))}">'
-            f'{html.escape(f.name)}</a> '
-            f'<span class="pill">{f.stat().st_size:,} bytes</span></li>'
-            for f in files)
+            return '<p class="empty">Nothing saved here yet.</p>'
+        items = ""
+        for one in files:
+            size = one.stat().st_size
+            shown = (f"{size:,} bytes" if size < 10_000
+                     else f"{size / 1024:,.0f} KB")
+            items += (f'<li><a href="/p/{quote(project.name)}/file?path='
+                      f'{quote(str(one.relative_to(project.folder)))}">'
+                      f'{html.escape(one.name)}</a>'
+                      f'<span class="size">{shown}</span></li>')
         return f'<ul class="files">{items}</ul>'
 
     base = f"/p/{quote(project.name)}"
     if tab == "design":
         inner = f"""
 <div class="card"><h3>Describe the experiment</h3>
-<p class="hint">Write it however you like. Full sentences, shorthand, a list,
-spelled-out numbers, whatever comes out. There is no format to learn, and it
-will tell you what it understood and what it had to assume before anything is
-built. If it reads something wrong, say that bit differently and build again.</p>
+<p class="hint">Write it however it comes out &mdash; full sentences, shorthand,
+a list, numbers spelled out. There is no format to learn. Before anything is
+built you will be told what was understood and what had to be assumed.</p>
 <form method="post" action="{base}/design">
 <textarea name="text" placeholder="I want to see whether Drug Alpha kills the cells, so a dose range from 30 micromolar down, maybe seven points, three-fold steps. Same for Drug Beta but start at 8. Then cross them to look for synergy. 384 plate, three wells each, DMSO and untreated, and BzCl to kill everything."></textarea>
-<div class="row" style="margin-top:12px"><button>Build the plate layout</button></div>
+<div class="actions"><button>Build the plate layout</button></div>
 </form></div>
-<h2>Files in this section</h2>{listing("design")}"""
+<h2 class="section">Saved in this stage</h2>{listing("design")}"""
+
     elif tab == "plates":
         inner = f"""
 <div class="card"><h3>Work out the stocks this design needs</h3>
-<p class="hint">Reads the plate map you built and says what to put on the source
-plate: a few strengths of each compound, so every dose in the series can be
-reached in whole droplets. A starting point to check against your real stocks,
-not a substitute for them.</p>
+<p class="hint">Reads the layout you built and proposes a source plate: a few
+strengths of each compound, because one stock cannot cover a whole dose
+series. A starting point to check against the stocks you actually hold.</p>
 <form method="post" action="{base}/stocks">
-<div class="row"><button class="ghost">Suggest a source plate</button></div>
+<div class="actions"><button class="quiet">Suggest a source plate</button></div>
 </form></div>
 
-<div class="card"><h3>Upload a plate design</h3>
-<p class="hint">Your own source or destination plate, if you already have one.
-A destination design built here is already saved under Design.</p>
+<div class="card"><h3>Or bring your own</h3>
+<p class="hint">A source or destination plate you already have.</p>
 <form method="post" action="{base}/upload" enctype="multipart/form-data">
 <input type="hidden" name="section" value="plates">
-<label>File</label><input type="file" name="file" required>
-<div class="row" style="margin-top:12px"><button>Save it</button></div>
+<div class="field"><label>Plate file</label>
+<input type="file" name="file" required></div>
+<div class="actions"><button class="quiet">Save it</button></div>
 </form></div>
-<h2>Files in this section</h2>{listing("plates")}"""
+<h2 class="section">Saved in this stage</h2>{listing("plates")}"""
+
     elif tab == "transfers":
         inner = f"""
 <div class="card"><h3>Make a dispenser transfer list</h3>
-<p class="hint">Volumes in nanolitres, rounded to whole 2.5 nL drops. It checks
-that every dose can actually be reached from the source plate and says which
-cannot, rather than quietly delivering nothing.</p>
+<p class="hint">Volumes in nanolitres, rounded to whole 2.5 nL drops. Each dose
+is drawn from whichever stock can actually deliver it, and anything out of
+reach is named rather than quietly delivered short.</p>
 <form method="post" action="{base}/transfer" enctype="multipart/form-data">
-<label>Source plate (what is in each source well)</label>
-<input type="file" name="source" required>
-<label>Destination design (what each well should receive)</label>
-<input type="file" name="destination" required>
-<div class="row" style="margin-top:12px"><button>Build the transfer list</button></div>
+<div class="field"><label>Source plate &mdash; what is in each source well</label>
+<input type="file" name="source" required></div>
+<div class="field"><label>Destination design &mdash; what each well should receive</label>
+<input type="file" name="destination" required></div>
+<div class="actions"><button>Build the transfer list</button></div>
 </form></div>
-<h2>Files in this section</h2>{listing("transfers")}"""
+<h2 class="section">Saved in this stage</h2>{listing("transfers")}"""
+
     elif tab == "results":
         inner = f"""
 <div class="card"><h3>Analyse a plate reading</h3>
-<p class="hint">Whatever the reader exported: CTG, CTX, luminescence,
-absorbance, one file or two readouts in one. The plate map is what was in each
-well; without it only the quality checks can run.</p>
+<p class="hint">Whatever the reader exported &mdash; luminescence, absorbance,
+two readouts in one file. The plate map says what was in each well; without it
+only the quality checks can run.</p>
 <form method="post" action="{base}/analyse" enctype="multipart/form-data">
-<label>The reading</label><input type="file" name="data" required>
-<label>The plate map (optional, but needed for curves and synergy)</label>
-<input type="file" name="map">
-<label><input type="checkbox" name="exclude" value="1" style="width:auto">
- Leave flagged wells out of the curves</label>
-<div class="row" style="margin-top:12px"><button>Analyse</button></div>
+<div class="field"><label>The reading</label>
+<input type="file" name="data" required></div>
+<div class="field"><label>The plate map</label>
+<input type="file" name="map"></div>
+<div class="field"><label class="plain">
+ <input type="checkbox" name="exclude" value="1" style="width:auto;margin-top:5px">
+ <span>Leave flagged wells out of the curves. Read the warnings first, then
+ decide.</span></label></div>
+<div class="actions"><button>Analyse</button></div>
 </form></div>
+
 <div class="card"><h3>No instrument file yet?</h3>
-<p class="hint">Make a practice reading from the plate you designed, so the
-whole analysis can be tried before anything is pipetted. It is invented data
-and every file says so on its first line.</p>
+<p class="hint">Invent a reading from the plate you designed, so the whole
+analysis can be tried before anything is pipetted. It is made-up data and
+every file says so on its first line.</p>
 <form method="post" action="{base}/practice">
-<div class="row"><button class="ghost">Make a practice reading</button></div>
+<div class="actions"><button class="quiet">Make a practice reading</button></div>
 </form></div>
-<h2>Readings saved here</h2>{listing("results")}"""
+<h2 class="section">Saved in this stage</h2>{listing("results")}"""
+
     else:
         reports = [f for f in project.files("analysis") if f.name.endswith(".html")]
         viewer = ""
         if reports:
             newest = reports[0].relative_to(project.folder)
-            viewer = (f'<h2>Latest report</h2>'
+            viewer = (f'<h2 class="section">Latest report</h2>'
                       f'<iframe src="{base}/file?path={quote(str(newest))}"></iframe>')
-        inner = f"{viewer}<h2>Every file from the analysis</h2>{listing('analysis')}"
+        else:
+            viewer = ('<div class="card"><h3>Nothing analysed yet</h3>'
+                      '<p class="hint" style="margin:0">Run a reading through '
+                      'the Results stage and the report will appear here.</p>'
+                      '</div>')
+        inner = f"{viewer}<h2 class=\"section\">Every file from the analysis</h2>{listing('analysis')}"
 
-    body = f"""<h1>{html.escape(project.name)}</h1>
-<p class="sub">{html.escape(project.note or "")}
-{"&middot; " if project.note else ""}{html.escape(str(project.folder))}</p>
-<div class="tabs">{tabs}</div>
+    body = f"""<div class="head">
+<p class="eyebrow">Project</p>
+<h1>{html.escape(project.name)}</h1>
+{f'<p class="lede">{html.escape(project.note)}</p>' if project.note else ''}
+<p class="meta">{html.escape(str(project.folder))}</p>
+</div>
+<div class="divider"></div>
+<div class="rail">{rail}</div>
 {message}
 {inner}"""
     return _page(project.name, body, crumb=html.escape(project.name))
