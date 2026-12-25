@@ -25,16 +25,16 @@ from . import __version__
 from .fit import curve_points
 from .read import index_to_row_label
 
-INK = "#15191B"
-MUTED = "#7B8489"
-PAPER = "#FAF8F4"
-LINE = "#E7E2D9"
+INK = "#101417"
+MUTED = "#78828A"
+PAPER = "#FBF9F6"
+LINE = "#E8E2D8"
 SERIES = ["#8A4F33", "#4E6B5F", "#5F574D", "#A8743F", "#3F5C6B", "#7C5C7E"]
 ACCENT = "#8A6A45"
 MODELS_ORDER = ("HSA", "Bliss", "Loewe", "ZIP")
-DEEP = "#1F4D3F"
-FAINT = "#A8AFB3"
-HAIR = "#F0ECE4"
+DEEP = "#1B443A"
+FAINT = "#A9B2B8"
+HAIR = "#F2EDE5"
 SERIF = ('"Iowan Old Style","Palatino Linotype",Palatino,'
          '"Book Antiqua",Georgia,serif')
 VERDICT_COLOUR = {"pass": "#4E6B5F", "warn": "#B07C2A", "fail": "#A8453A"}
@@ -265,43 +265,52 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
 <html lang="en"><head><meta charset="utf-8">
 <title>anyplate report - {html.escape(Path(source).name)}</title>
 <style>
- html{{-webkit-font-smoothing:antialiased}}
- body{{background:{PAPER};color:#3C4347;
-      font:400 15.5px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-      max-width:940px;margin:0 auto;padding:56px 32px 96px}}
- h1{{font-family:{SERIF};font-weight:400;font-size:34px;line-height:1.15;
-      color:{INK};margin:0 0 6px;letter-spacing:-.012em}}
- h2{{font:600 13px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
-      letter-spacing:.14em;text-transform:uppercase;color:{FAINT};
-      margin:46px 0 16px;padding:0;border:0}}
- h3{{font-family:{SERIF};font-weight:400;font-size:20px;color:{INK};
-      margin:26px 0 8px}}
- .sub{{color:{MUTED};margin:0 0 22px;font-size:15px}}
- .verdict{{display:inline-block;padding:9px 18px;border-radius:999px;
+ html{{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
+      text-rendering:optimizeLegibility}}
+ body{{color:#434B50;font-variant-numeric:tabular-nums;
+      background:radial-gradient(1200px 600px at 18% -8%,#FFFDFA 0%,transparent 62%),
+                 radial-gradient(900px 520px at 92% 4%,#F6F2EC 0%,transparent 58%),
+                 {PAPER};background-attachment:fixed;
+      font:400 15.5px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+      max-width:960px;margin:0 auto;padding:72px 36px 120px}}
+ h1{{font-family:{SERIF};font-weight:400;font-size:42px;line-height:1.1;
+      color:{INK};margin:0 0 10px;letter-spacing:-.026em}}
+ h2{{font:600 10px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      letter-spacing:.22em;text-transform:uppercase;color:{FAINT};
+      margin:56px 0 18px;padding:0;border:0}}
+ h3{{font-family:{SERIF};font-weight:400;font-size:21px;color:{INK};
+      margin:32px 0 10px;letter-spacing:-.014em}}
+ .sub{{color:{MUTED};margin:0 0 26px;font-size:16px;max-width:60ch;line-height:1.65}}
+ .verdict{{display:inline-block;padding:11px 22px;border-radius:999px;
       font:600 13px/1.4 inherit;color:#fff;
-      background:{VERDICT_COLOUR[worst]};margin-bottom:10px;
-      letter-spacing:.01em}}
+      background:{VERDICT_COLOUR[worst]};margin-bottom:12px;letter-spacing:.015em;
+      box-shadow:0 1px 2px rgba(16,20,23,.12),0 8px 20px -12px rgba(16,20,23,.5)}}
  table{{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}}
- th{{text-align:left;font:600 10.5px/1 inherit;letter-spacing:.14em;
-      text-transform:uppercase;color:{FAINT};padding:0 12px 11px 0;
+ th{{text-align:left;font:600 10px/1 inherit;letter-spacing:.17em;
+      text-transform:uppercase;color:{FAINT};padding:0 14px 13px 0;
       border-bottom:1px solid {LINE}}}
- td{{text-align:left;padding:13px 12px 13px 0;border-bottom:1px solid {HAIR};
+ td{{text-align:left;padding:17px 14px 17px 0;border-bottom:1px solid {HAIR};
       vertical-align:top}}
+ tbody tr:hover td{{background:rgba(255,255,255,.6)}}
  tr:last-child td{{border-bottom:0}}
  figure{{margin:22px 0}}
- img{{max-width:100%;border:1px solid {LINE};border-radius:10px;background:#fff}}
- footer{{margin-top:56px;color:{FAINT};font-size:12.5px;
-      border-top:1px solid {LINE};padding-top:20px;line-height:1.7}}
+ img{{max-width:100%;border:1px solid {LINE};border-radius:12px;background:#fff;
+      box-shadow:0 1px 1px rgba(16,20,23,.025),0 18px 36px -28px rgba(16,20,23,.3)}}
+ footer{{margin-top:84px;color:{FAINT};font-size:12px;letter-spacing:.015em;
+      border-top:1px solid {LINE};padding-top:26px;line-height:1.85}}
  code{{background:{HAIR};padding:2px 6px;border-radius:5px;
       font:13px ui-monospace,"SF Mono",Menlo,monospace}}
- .plotbox{{border:1px solid {LINE};border-radius:12px;padding:20px 22px 14px;
-      margin:22px 0;background:#fff;
-      box-shadow:0 1px 2px rgba(21,25,27,.03),0 8px 24px -16px rgba(21,25,27,.10)}}
+ .plotbox{{border:1px solid {LINE};border-radius:14px;padding:26px 28px 18px;
+      margin:26px 0;background:#fff;
+      box-shadow:0 1px 1px rgba(16,20,23,.025),0 4px 10px -6px rgba(16,20,23,.08),
+                 0 22px 44px -32px rgba(16,20,23,.22)}}
  .plothead{{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:6px}}
  .plothead .hint{{color:{MUTED};font-size:12.5px}}
  .plotbtns{{margin-left:auto;display:flex;gap:6px}}
- .plotbtns button{{border:1px solid {LINE};background:{PAPER};color:{INK};
-      border-radius:6px;padding:4px 10px;font:500 12px/1 inherit;cursor:pointer}}
+ .plotbtns button{{border:1px solid {LINE};background:#fff;color:{INK};
+      border-radius:8px;padding:7px 14px;font:500 12.5px/1 inherit;cursor:pointer;
+      letter-spacing:.015em;transition:all .18s}}
+ .plotbtns button:hover{{box-shadow:0 2px 8px -4px rgba(16,20,23,.2)}}
  .plotbtns button:hover{{border-color:{DEEP};color:{DEEP}}}
  #ap-plot{{width:100%;height:auto;display:block}}
  #ap-legend{{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:4px 14px}}
