@@ -15,6 +15,25 @@ import pandas as pd
 from scipy.optimize import curve_fit
 
 
+def absolute_ic50(bottom: float, top: float, ic50: float, hill: float,
+                  level: float = 50.0) -> float:
+    """The dose that brings the response down to ``level`` of the control.
+
+    Not the same number as the fitted midpoint, and the difference matters.
+    The midpoint (often reported as EC50) is halfway between a curve's own
+    top and bottom, so a drug that only ever kills 60% still has one. The
+    absolute IC50 is where the curve actually crosses 50% of untreated, and
+    a drug that never gets there does not have one at all - which is worth
+    saying out loud rather than quoting a midpoint as though it were.
+    """
+    if not (bottom < level < top) or ic50 <= 0 or hill == 0:
+        return float("nan")
+    try:
+        return float(ic50 * ((top - level) / (level - bottom)) ** (1.0 / hill))
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return float("nan")
+
+
 def four_parameter_logistic(dose, bottom, top, ic50, hill):
     """The standard sigmoid curve, written so dose may be any positive number."""
     dose = np.asarray(dose, dtype=float)
@@ -38,6 +57,7 @@ class CurveFit:
     r_squared: float
     note: str = ""
     bottom_assumed: bool = False
+    ic50_absolute: float = float("nan")   # dose giving 50% of the untreated control
     readout: str = ""
 
     @property
@@ -257,7 +277,8 @@ def _fit_one(doses: np.ndarray, responses: np.ndarray,
     note = " ".join(notes)
 
     return CurveFit(condition, plate, int(len(doses)), bottom, top, ic50, hill,
-                    low, high, float(r_squared), note, bottom_assumed)
+                    low, high, float(r_squared), note, bottom_assumed,
+                    ic50_absolute=absolute_ic50(bottom, top, ic50, hill))
 
 
 def fit_dose_response(data: pd.DataFrame, response: str = "normalised",

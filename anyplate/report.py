@@ -31,6 +31,7 @@ PAPER = "#FAF8F4"
 LINE = "#E7E2D9"
 SERIES = ["#8A4F33", "#4E6B5F", "#5F574D", "#A8743F", "#3F5C6B", "#7C5C7E"]
 ACCENT = "#8A6A45"
+MODELS_ORDER = ("HSA", "Bliss", "Loewe", "ZIP")
 DEEP = "#1F4D3F"
 FAINT = "#A8AFB3"
 HAIR = "#F0ECE4"
@@ -219,26 +220,38 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
 
     synergy_html = ""
     if synergies:
-        blocks = []
-        for result in synergies:
-            pieces = "".join(
-                f'<figure><img alt="{html.escape(model)} synergy" '
-                f'src="data:image/png;base64,{_as_png(synergy_heatmap(result, model))}">'
-                f'</figure>'
-                for model in result.delta if np.isfinite(result.delta[model]).any())
-            notes = "".join(f"<li>{html.escape(note)}</li>" for note in result.notes)
-            blocks.append(
-                f"<h3>{html.escape(result.label)}</h3>"
-                f"{_table(result.summary().drop(columns=['combination']))}"
-                f"<div class='grid'>{pieces}</div>"
-                + (f"<ul class='notes'>{notes}</ul>" if notes else ""))
+        tables = "".join(
+            f"<h3>{html.escape(one.label)}</h3>"
+            + _table(one.summary().drop(columns=["combination"]))
+            + ("<ul class='notes'>"
+               + "".join(f"<li>{html.escape(note)}</li>" for note in one.notes)
+               + "</ul>" if one.notes else "")
+            for one in synergies)
         synergy_html = (
             "<h2>Combination synergy</h2>"
             "<p class='sub'>Positive is synergy, negative is antagonism, and "
             "scores are points of effect. The models disagree by design: they "
-            "ask different questions, so a combination that only one of them "
-            "calls synergistic is a weaker claim than one they all agree on.</p>"
-            + "".join(blocks))
+            "ask different questions, so a combination only one of them calls "
+            "synergistic is a weaker claim than one they all agree on.</p>"
+            + interactive_synergy(synergies) + tables)
+
+    methods = methods_text(wells, checks, fits, synergies, settings)
+    methods_html = (
+        "<h2>Methods, for the write-up</h2>"
+        "<p class='sub'>Written from this run, so the numbers cannot drift "
+        "away from the figures above. A draft to edit, not a claim to paste "
+        "unread.</p>"
+        "<div class='plotbox'><p id='ap-methods' style='margin:0 0 12px'>"
+        + html.escape(methods) + "</p>"
+        "<div class='plotbtns' style='margin:0'>"
+        "<button onclick=\"navigator.clipboard &amp;&amp; "
+        "navigator.clipboard.writeText("
+        "document.getElementById('ap-methods').textContent).then("
+        "function(){this.textContent='Copied';}.bind(this))\">Copy</button>"
+        "</div></div>"
+        "<h3>References</h3><ul class='notes'>"
+        + "".join(f"<li>{html.escape(one)}</li>" for one in REFERENCES)
+        + "</ul>")
 
     settings_rows = pd.DataFrame(
         [{"setting": key, "value": str(value)} for key, value in settings.items()])
@@ -320,6 +333,8 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
 
 <h2>Pictures</h2>
 {images}
+
+{methods_html}
 
 <h2>Exactly what was done</h2>
 {_table(settings_rows) if len(settings_rows) else ""}
@@ -570,3 +585,261 @@ paint();
 })();
 </script>
 """
+
+
+def methods_text(wells: pd.DataFrame, checks: list, fits=None,
+                 synergies: list | None = None, settings: dict | None = None
+                 ) -> str:
+    """A methods paragraph for a paper, written from what was actually done.
+
+    Every number in it comes from this run, so it cannot drift away from the
+    figures beside it. It is a draft to edit, not a claim to paste unread:
+    anything the analysis could not establish is left for the author rather
+    than filled in with a plausible-looking value.
+    """
+    settings = settings or {}
+    parts: list[str] = []
+
+    plates = wells["plate"].nunique() if "plate" in wells.columns else 1
+    size = settings.get("plate size", "")
+    size_text = f"{size}-well " if str(size).isdigit() else ""
+    parts.append(
+        f"Readings from {len(wells)} wells across {plates} {size_text}"
+        f"plate{'s' if plates != 1 else ''} were analysed with anyplate "
+        f"{settings.get('anyplate version', __version__)}.")
+
+    zed = [row for report in checks for row in report.as_table().to_dict("records")
+           if row["check"] == "Z'-factor" and row["value"] is not None]
+    if zed:
+        values = ", ".join(f"{row['value']:.2f}" for row in zed)
+        parts.append(
+            f"Assay quality was assessed by the Z'-factor (Zhang et al., 1999), "
+            f"which was {values}.")
+
+    flagged = [row for report in checks for row in report.as_table().to_dict("records")
+               if row["verdict"] in {"warn", "fail"}]
+    if flagged:
+        named = "; ".join(f"{row['check'].lower()} ({row['value']})"
+                          for row in flagged[:4])
+        parts.append(
+            f"The following were flagged and should be considered when reading "
+            f"these results: {named}.")
+
+    if "normalised" in wells.columns:
+        parts.append(
+            "Readings were normalised to the vehicle-treated wells (100%) and "
+            "the positive-control wells (0%) on the same plate."
+            if "positive" in set(wells.get("role", pd.Series(dtype=object)))
+            else "Readings were normalised to the vehicle-treated wells on the "
+                 "same plate.")
+
+    if fits is not None and len(fits):
+        parts.append(
+            "Dose-response curves were fitted by non-linear least squares to "
+            "the four-parameter logistic equation "
+            "y = bottom + (top - bottom) / (1 + (dose / IC50)^hill), the same "
+            "model used by GraphPad Prism and the R drc package. "
+            "Confidence intervals are 95% intervals on the fitted midpoint.")
+        lines = []
+        for row in fits.to_dict("records"):
+            absolute = row.get("ic50_absolute")
+            if absolute == absolute:
+                lines.append(f"{row['condition']} {absolute:.3g} "
+                             f"(R\u00b2 {row['r_squared']:.3f})")
+            else:
+                lines.append(f"{row['condition']} not reached within the dose "
+                             f"range tested (R\u00b2 {row['r_squared']:.3f})")
+        parts.append(
+            "Absolute IC50 values, the concentration reducing the signal to "
+            "50% of untreated control, were: " + "; ".join(lines) + ".")
+
+    if synergies:
+        parts.append(
+            "Drug combinations were scored against four reference models: "
+            "highest single agent, Bliss independence (Bliss, 1939), Loewe "
+            "additivity (Loewe, 1953) and zero interaction potency "
+            "(Yadav et al., 2015). Scores are given in percentage points of "
+            "effect, where positive indicates synergy.")
+        for one in synergies:
+            said = ", ".join(f"{model} {one.score[model]:+.1f}"
+                             for model in ("HSA", "Bliss", "Loewe", "ZIP")
+                             if model in one.score and one.score[model] == one.score[model])
+            parts.append(f"For {one.label}, mean scores across the dose matrix "
+                         f"were {said}.")
+
+    parts.append(
+        "All analysis was carried out offline on a single computer; no data "
+        "were uploaded to any service.")
+    return " ".join(parts)
+
+
+REFERENCES = (
+    "Bliss CI (1939) The toxicity of poisons applied jointly. "
+    "Annals of Applied Biology 26:585-615.",
+    "Loewe S (1953) The problem of synergism and antagonism of combined drugs. "
+    "Arzneimittelforschung 3:285-290.",
+    "Yadav B, Wennerberg K, Aittokallio T, Tang J (2015) Searching for drug "
+    "synergy in complex dose-response landscapes using an interaction potency "
+    "model. Computational and Structural Biotechnology Journal 13:504-513.",
+    "Yadav B, Pemovska T, Szwajda A, et al. (2014) Quantitative scoring of "
+    "differential drug sensitivity for individually optimized anticancer "
+    "therapies. Scientific Reports 4:5193.",
+    "Zhang JH, Chung TD, Oldenburg KR (1999) A simple statistical parameter "
+    "for use in evaluation and validation of high throughput screening assays. "
+    "Journal of Biomolecular Screening 4:67-73.",
+)
+
+
+_SYNERGY_TEMPLATE = """
+<div class="plotbox">
+ <div class="plothead">
+   <strong>Synergy surface</strong>
+   <span class="hint">Positive is synergy. Pick a model; the four disagree by
+     design, and one of them alone is a weak claim.</span>
+   <span class="plotbtns" id="sy-models"></span>
+ </div>
+ <div id="sy-pick" style="margin:4px 0 10px"></div>
+ <svg id="sy-plot" viewBox="0 0 760 460" role="img"
+      aria-label="Synergy score at every dose pair"></svg>
+ <p class="hint" id="sy-foot" style="margin:6px 0 0"></p>
+</div>
+<script>
+(function(){
+ var DATA = __PAYLOAD__;
+ var INK = "__INK__", MUTED = "__MUTED__", LINE = "__LINE__";
+ var models = __MODELS__;
+ var at = 0, model = models[0];
+
+ var pick = document.getElementById("sy-pick");
+ if (DATA.length > 1){
+   DATA.forEach(function(one, index){
+     var b = document.createElement("button");
+     b.textContent = one.label; b.dataset.i = index;
+     b.onclick = function(){ at = index; draw(); };
+     pick.appendChild(b);
+   });
+   pick.className = "plotbtns";
+ }
+ var bar = document.getElementById("sy-models");
+ models.forEach(function(name){
+   var b = document.createElement("button");
+   b.textContent = name;
+   b.onclick = function(){ model = name; draw(); };
+   bar.appendChild(b);
+ });
+
+ function colour(v, limit){
+   if (v === null) return "#F2EFE9";
+   var t = Math.max(-1, Math.min(1, v / limit));
+   if (t >= 0) return "rgb(" + Math.round(255 - 70 * t) + ","
+     + Math.round(255 - 150 * t) + "," + Math.round(255 - 170 * t) + ")";
+   return "rgb(" + Math.round(255 + 150 * t) + ","
+     + Math.round(255 + 120 * t) + "," + Math.round(255 - 30 * t) + ")";
+ }
+
+ function draw(){
+   Array.prototype.forEach.call(pick.children, function(b){
+     b.style.borderColor = (+b.dataset.i === at) ? INK : LINE; });
+   Array.prototype.forEach.call(bar.children, function(b){
+     b.style.borderColor = (b.textContent === model) ? INK : LINE; });
+
+   var one = DATA[at], grid = one.models[model];
+   var svg = document.getElementById("sy-plot");
+   var foot = document.getElementById("sy-foot");
+   if (!grid){
+     svg.innerHTML = '<text x="380" y="230" text-anchor="middle" fill="' + MUTED
+       + '" font-size="15">' + model + ' could not be worked out for this '
+       + 'combination.</text>';
+     foot.textContent = one.why[model] || "";
+     return;
+   }
+   var rows = one.first_doses.length, cols = one.second_doses.length;
+   var L = 96, T = 42, W = 760 - L - 120, H = 460 - T - 64;
+   var cw = W / cols, ch = H / rows, limit = 1;
+   grid.forEach(function(r){ r.forEach(function(v){
+     if (v !== null) limit = Math.max(limit, Math.abs(v)); }); });
+
+   var out = "";
+   for (var i = 0; i < rows; i++){
+     for (var j = 0; j < cols; j++){
+       var v = grid[i][j];
+       var x = L + j * cw, y = T + (rows - 1 - i) * ch;
+       out += '<rect x="' + x + '" y="' + y + '" width="' + (cw - 1.5)
+         + '" height="' + (ch - 1.5) + '" rx="2" fill="' + colour(v, limit) + '"/>';
+       if (v !== null && cw > 34)
+         out += '<text x="' + (x + cw / 2 - 0.75) + '" y="' + (y + ch / 2 + 4)
+           + '" text-anchor="middle" font-size="11" fill="' + INK
+           + '" fill-opacity=".75">' + v.toFixed(0) + '</text>';
+     }
+     out += '<text x="' + (L - 10) + '" y="' + (T + (rows - 1 - i) * ch + ch / 2 + 4)
+       + '" text-anchor="end" font-size="11" fill="' + MUTED + '">'
+       + one.first_doses[i] + '</text>';
+   }
+   for (var j2 = 0; j2 < cols; j2++)
+     out += '<text x="' + (L + j2 * cw + cw / 2) + '" y="' + (T + H + 18)
+       + '" text-anchor="middle" font-size="11" fill="' + MUTED + '">'
+       + one.second_doses[j2] + '</text>';
+   out += '<text x="' + (L - 64) + '" y="' + (T + H / 2)
+     + '" text-anchor="middle" font-size="12" fill="' + INK
+     + '" transform="rotate(-90 ' + (L - 64) + ' ' + (T + H / 2) + ')">'
+     + one.first + ' (' + one.unit_first + ')</text>';
+   out += '<text x="' + (L + W / 2) + '" y="' + (T + H + 44)
+     + '" text-anchor="middle" font-size="12" fill="' + INK + '">'
+     + one.second + ' (' + one.unit_second + ')</text>';
+   for (var k = 0; k <= 8; k++){
+     var v2 = limit - (2 * limit) * k / 8;
+     out += '<rect x="' + (L + W + 34) + '" y="' + (T + k * (H / 9))
+       + '" width="16" height="' + (H / 9) + '" fill="' + colour(v2, limit) + '"/>';
+   }
+   out += '<text x="' + (L + W + 56) + '" y="' + (T + 10) + '" font-size="10.5" fill="'
+     + MUTED + '">+' + limit.toFixed(0) + '</text>';
+   out += '<text x="' + (L + W + 56) + '" y="' + (T + H) + '" font-size="10.5" fill="'
+     + MUTED + '">-' + limit.toFixed(0) + '</text>';
+   out += '<text x="' + L + '" y="24" font-size="13" fill="' + INK + '">'
+     + one.label + ' &#183; ' + model + ' &#183; mean '
+     + (one.score[model] === null ? "n/a" : one.score[model].toFixed(1)) + '</text>';
+   svg.innerHTML = out;
+   foot.textContent = one.why[model] || "";
+ }
+ draw();
+})();
+</script>
+"""
+
+
+def interactive_synergy(results: list) -> str:
+    """One synergy figure you can switch models and combinations in."""
+    payload = []
+    for one in results:
+        models, why = {}, {}
+        for name in MODELS_ORDER:
+            grid = one.delta.get(name)
+            if grid is None or not np.isfinite(grid).any():
+                why[name] = (
+                    f"{name} could not be worked out for any dose pair here. "
+                    "That happens when the matrix asks for more effect than one "
+                    "of the drugs reaches on its own, and a number would be "
+                    "invented rather than measured.")
+                continue
+            models[name] = [[None if not np.isfinite(v) else round(float(v), 2)
+                             for v in row] for row in grid]
+            why[name] = next((note for note in one.notes if name.lower()
+                              in note.lower()), "")
+        payload.append({
+            "label": one.label, "first": one.first, "second": one.second,
+            "unit_first": one.unit_first or "", "unit_second": one.unit_second or "",
+            "first_doses": [f"{d:g}" for d in one.doses_first],
+            "second_doses": [f"{d:g}" for d in one.doses_second],
+            "models": models,
+            "score": {name: (None if not np.isfinite(one.score.get(name, np.nan))
+                             else round(float(one.score[name]), 2))
+                      for name in MODELS_ORDER},
+            "why": why,
+        })
+    shown = [name for name in MODELS_ORDER
+             if any(name in block["models"] for block in payload)]
+    return (_SYNERGY_TEMPLATE
+            .replace("__PAYLOAD__", json.dumps(payload))
+            .replace("__MODELS__", json.dumps(shown or list(MODELS_ORDER)))
+            .replace("__INK__", INK).replace("__MUTED__", MUTED)
+            .replace("__LINE__", LINE))

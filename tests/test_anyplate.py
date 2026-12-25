@@ -1501,3 +1501,84 @@ def test_a_project_name_keeps_its_punctuation():
     assert safe_name("Resistance screen, plate 1") == "Resistance screen, plate 1"
     assert safe_name("Screen (v2) & more") == "Screen (v2) & more"
     assert "/" not in safe_name("A/B test")
+
+
+# ------------------------------------------ absolute IC50 and the write-up
+
+def test_the_absolute_ic50_really_is_where_the_curve_crosses_fifty():
+    from anyplate.fit import absolute_ic50, four_parameter_logistic
+    for bottom, top, mid, hill in ((0, 100, 10, 1), (40, 100, 10, 1),
+                                   (20, 100, 10, 2), (5, 95, 3.3, 1.4)):
+        dose = absolute_ic50(bottom, top, mid, hill)
+        assert abs(four_parameter_logistic(dose, bottom, top, mid, hill) - 50) < 1e-6
+
+
+def test_a_drug_that_never_reaches_half_has_no_absolute_ic50():
+    from anyplate.fit import absolute_ic50
+    assert absolute_ic50(60, 100, 10, 1) != absolute_ic50(60, 100, 10, 1)  # NaN
+
+
+def test_the_methods_paragraph_uses_this_runs_own_numbers(tmp_path):
+    from anyplate.design import build_design, understand, write_plate_map
+    from anyplate.fit import fit_dose_response, normalise
+    from anyplate.layout import apply_layout, read_layout
+    from anyplate.practice import write_practice_reading
+    from anyplate.qc import check_all
+    from anyplate.read import read_plate
+    from anyplate.report import methods_text
+    from anyplate.synergy import score_all
+
+    plan, _ = understand(
+        "Drug Alpha from 30 uM, 7 doses, 3-fold. Drug Beta from 8 uM, 7 doses, "
+        "3-fold. Cross them 5 by 5. 384 plate, three wells each. DMSO and "
+        "untreated and BzCl.")
+    write_plate_map(build_design(plan), tmp_path / "plate_map.csv")
+    plate_map = read_layout(tmp_path / "plate_map.csv")
+    path = write_practice_reading(plate_map, tmp_path / "reading.csv")
+    wells = apply_layout(read_plate(path).data, plate_map)
+    checks = check_all(wells)
+    wells = normalise(wells)
+    fits = fit_dose_response(wells)
+
+    text = methods_text(wells, checks, fits, score_all(wells),
+                        {"plate size": 384})
+    assert "four-parameter logistic" in text
+    assert "Z'-factor" in text and "Zhang" in text
+    assert "Bliss, 1939" in text and "Yadav" in text
+    assert "offline" in text
+    # a drug that never crosses 50% must be reported as such, not given a number
+    for row in fits.to_dict("records"):
+        if row["ic50_absolute"] != row["ic50_absolute"]:
+            assert "not reached within the dose range" in text
+
+
+def test_the_synergy_figure_offers_every_model_it_could_compute(tmp_path):
+    import json
+    from anyplate.report import interactive_synergy
+    from anyplate.synergy import bliss_reference, hill, score_combination
+
+    curve_a, curve_b = (0.95, 10.0, 1.3), (0.90, 4.0, 1.0)
+    doses_a = np.array([1.25, 2.5, 5, 10, 20])
+    doses_b = np.array([0.5, 1, 2, 4, 8])
+    effect_a = hill(doses_a, *curve_a)[:, None]
+    effect_b = hill(doses_b, *curve_b)[None, :]
+    surface = np.clip(bliss_reference(effect_a, effect_b) + 0.15, 0, 1)
+    rows = [{"condition": "A", "dose": x, "dose_2": np.nan, "role": "sample",
+             "effect_percent": float(hill(x, *curve_a)) * 100} for x in doses_a]
+    rows += [{"condition": "B", "dose": y, "dose_2": np.nan, "role": "sample",
+              "effect_percent": float(hill(y, *curve_b)) * 100} for y in doses_b]
+    rows += [{"condition": "A + B", "dose": x, "dose_2": y, "role": "sample",
+              "effect_percent": float(surface[i, j]) * 100}
+             for i, x in enumerate(doses_a) for j, y in enumerate(doses_b)]
+    result = score_combination(pd.DataFrame(rows), "A", "B")
+
+    html_out = interactive_synergy([result])
+    assert "__PAYLOAD__" not in html_out          # every token substituted
+    assert "__MODELS__" not in html_out
+    payload = json.loads(html_out.split("var DATA = ", 1)[1].split(";\n", 1)[0])
+    assert payload[0]["label"] == "A + B"
+    assert set(payload[0]["models"]) >= {"HSA", "Bliss", "ZIP"}
+    # a model that could not be computed must explain itself, not vanish
+    for name in ("HSA", "Bliss", "Loewe", "ZIP"):
+        if name not in payload[0]["models"]:
+            assert payload[0]["why"][name]

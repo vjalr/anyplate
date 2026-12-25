@@ -65,6 +65,14 @@ suite; nothing in it is a plan.
 
 **Recently added**
 
+- An interactive synergy figure: switch between HSA, Bliss, Loewe and ZIP in
+  one chart instead of reading four fixed pictures, with a model that could
+  not be computed saying why rather than quietly disappearing
+- A methods paragraph written from the run itself, with references, ready to
+  edit into a paper
+- Absolute IC50 alongside the fitted midpoint. A drug that never reaches 50%
+  of control is reported as not reaching it, rather than having its midpoint
+  quoted as though it were an IC50
 - Projects: experiments saved as ordinary folders on your own computer, so the
   app remembers what you were doing. Design, plates, transfer lists, results
   and analysis all live in one place and come back when you open it again
