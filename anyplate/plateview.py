@@ -39,11 +39,26 @@ def _shape(wells: pd.DataFrame) -> tuple[int, int]:
 
 
 def _role_of(row) -> str:
-    return str(row.get("role") or "sample").lower()
+    return _text(row.get("role")) .lower() or "sample"
+
+
+def _text(value) -> str:
+    """A cell's text, with pandas' missing values reading as empty.
+
+    str(float('nan')) is "nan", which is a perfectly ordinary non-empty
+    string, so a plain truthiness test treats an unmapped well as a compound
+    called nan and gives it a colour and a legend entry.
+    """
+    if value is None or (isinstance(value, float) and value != value):
+        return ""
+    text = str(value).strip()
+    return "" if text.lower() in {"nan", "none", "<na>", "nat"} else text
 
 
 def plate_svg(wells: pd.DataFrame, title: str = "",
-              colour_by: str = "condition", value: str | None = None) -> str:
+              colour_by: str = "condition", value: str | None = None,
+              clickable: bool = False,
+              excluded: set[str] | None = None) -> str:
     """Draw a plate as SVG.
 
     Each compound gets its own colour and each dose its own depth of that
@@ -53,6 +68,7 @@ def plate_svg(wells: pd.DataFrame, title: str = "",
     """
     if wells.empty or "well" not in wells.columns:
         return ""
+    excluded = {str(w).upper() for w in (excluded or set())}
     rows_n, columns_n = _shape(wells)
 
     # geometry: a 384 plate is twice as dense as a 96, so the well shrinks
@@ -67,7 +83,7 @@ def plate_svg(wells: pd.DataFrame, title: str = "",
     for _, row in wells.iterrows():
         if _role_of(row) != "sample":
             continue
-        name = str(row.get(colour_by) or "").strip()
+        name = _text(row.get(colour_by))
         if name and name not in compounds:
             compounds.append(name)
     ink = {name: COMPOUND_INK[i % len(COMPOUND_INK)]
@@ -115,14 +131,14 @@ def plate_svg(wells: pd.DataFrame, title: str = "",
             radius = unit * 0.40
             row = by_well.get(name)
 
-            if row is None or not str(row.get(colour_by) or "").strip():
+            if row is None or not _text(row.get(colour_by)):
                 pieces.append(
                     f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{radius:.1f}" '
                     f'fill="none" stroke="{EMPTY}" stroke-width="1"/>')
                 continue
 
             role = _role_of(row)
-            label = str(row.get(colour_by)).strip()
+            label = _text(row.get(colour_by))
             dose = row.get("dose")
             opacity = 1.0
 
@@ -150,18 +166,38 @@ def plate_svg(wells: pd.DataFrame, title: str = "",
                              else (np.log10(float(dose)) - low_d) / (high_d - low_d))
                     opacity = 0.22 + 0.78 * float(share)
 
+            dropped = name in excluded
             dose_text = ""
             if dose is not None and pd.notna(dose):
-                unit_text = str(row.get("unit") or "")
+                unit_text = _text(row.get("unit"))
                 dose_text = f" at {float(dose):g} {unit_text}".rstrip()
                 second = row.get("dose_2")
                 if second is not None and pd.notna(second):
-                    dose_text += f" + {float(second):g} {str(row.get('unit_2') or '')}".rstrip()
+                    dose_text += (f" + {float(second):g} "
+                                  f"{_text(row.get('unit_2'))}").rstrip()
+            extra = ""
+            if clickable:
+                extra = (f' class="w{" out" if dropped else ""}" '
+                         f'data-well="{html.escape(name)}" '
+                         f'style="cursor:pointer"')
             pieces.append(
                 f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{radius:.1f}" '
-                f'fill="{colour}" fill-opacity="{opacity:.2f}">'
+                f'fill="{colour}" '
+                f'fill-opacity="{0.13 if dropped else opacity:.2f}"{extra}>'
                 f'<title>{html.escape(name)} &#183; {html.escape(label)}'
-                f'{html.escape(dose_text)}</title></circle>')
+                f'{html.escape(dose_text)}'
+                f'{" &#183; left out" if dropped else ""}</title></circle>')
+            if dropped and not clickable:
+                # A line through it, for a drawing nobody can click: a report,
+                # or a printed page. Where the well can be clicked back in,
+                # the line would have to be undrawn too, so paleness alone
+                # carries the meaning and the two states stay in step.
+                arm = radius * 0.72
+                pieces.append(
+                    f'<line x1="{cx - arm:.1f}" y1="{cy - arm:.1f}" '
+                    f'x2="{cx + arm:.1f}" y2="{cy + arm:.1f}" '
+                    f'stroke="#9E3B32" stroke-width="1.5" '
+                    f'stroke-linecap="round" pointer-events="none"/>')
 
     legend_top = pad_top + rows_n * unit + unit * 1.1
     spot = unit * 0.3
@@ -178,7 +214,7 @@ def plate_svg(wells: pd.DataFrame, title: str = "",
         role = _role_of(row)
         if role not in control_ink:
             continue
-        label = str(row.get(colour_by) or "").strip() or role
+        label = _text(row.get(colour_by)) or role
         if label not in [name for name, _, _ in entries]:
             entries.append((label, control_ink[role], 1.0))
     if value is not None:

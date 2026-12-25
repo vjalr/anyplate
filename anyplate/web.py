@@ -186,6 +186,9 @@ STYLE = """
  ul.findings .instead{display:block;color:var(--muted);margin-top:5px;
       max-width:72ch}
  .card.plate{padding-bottom:26px}
+ .plateart circle.w:hover{stroke:var(--accent);stroke-width:2}
+ .plateart circle.w.out{fill-opacity:.1!important;stroke:#9E3B32;
+      stroke-width:1.5;stroke-dasharray:2 2}
  .plateart{margin-top:4px;display:flex;justify-content:center}
  .plateart svg circle{transition:opacity .12s ease}
  .plateart svg:hover circle{opacity:.55}
@@ -389,6 +392,96 @@ def _project_page(project: Project, tab: str, message: str = "") -> bytes:
                 f'gradient. Hover a well for what is in it.</p>'
                 f'<div class="plateart">{drawing}</div></div>')
 
+    def last_run() -> dict:
+        """What the most recent analysis was run on, if there was one."""
+        where = project.folder / "analysis" / "last_run.json"
+        if not where.exists():
+            return {}
+        try:
+            return json.loads(where.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def leave_wells_out() -> str:
+        """Click a well out of the curves and run the whole thing again."""
+        run = last_run()
+        if not run.get("data"):
+            return ""
+        source = project.folder / run["data"]
+        if not source.exists():
+            return ""
+        try:
+            wells = read_plate(source).data
+            if run.get("map"):
+                where = project.folder / run["map"]
+                if where.exists():
+                    wells = apply_layout(wells, read_layout(where))
+            if "plate" in wells.columns and wells["plate"].nunique() > 1:
+                wells = wells[wells["plate"] == wells["plate"].iloc[0]]
+            if "readout" in wells.columns and wells["readout"].notna().any():
+                wells = wells[wells["readout"] == wells["readout"].dropna().iloc[0]]
+            out = set(run.get("left_out") or [])
+            drawing = plate_svg(wells, "", clickable=True, excluded=out)
+        except Exception:
+            return ""
+        if not drawing:
+            return ""
+        count = len(out)
+        return f"""
+<div class="card plate pick"><h3>Leave a well out</h3>
+<p class="hint">Click any well to drop it from the curves and run the whole
+analysis again. Nothing is deleted &mdash; a left-out well still counts in the
+quality checks, because a bad well is evidence about the plate even when it is
+not evidence about the compound. Every report records which wells were left
+out and why it could be undone.</p>
+<div class="plateart" id="picker">{drawing}</div>
+<form method="post" action="{base}/rerun" id="rerunform">
+<input type="hidden" name="left_out" id="leftout"
+       value="{html.escape(','.join(sorted(out)))}">
+<div class="actions">
+ <button id="rerunbtn"{'' if count else ' disabled'}>
+  <span id="rerunlabel">{'Run again without ' + str(count) + ' well'
+                         + ('s' if count != 1 else '')
+                         if count else 'Click a well to leave it out'}</span>
+ </button>
+ <button type="button" class="quiet" id="clearout"
+         {'' if count else 'disabled'}>Put them all back</button>
+</div></form></div>
+<script>
+(function(){{
+ var out = new Set({json.dumps(sorted(out))});
+ var field = document.getElementById('leftout');
+ var go = document.getElementById('rerunbtn');
+ var label = document.getElementById('rerunlabel');
+ var clear = document.getElementById('clearout');
+ function paint(){{
+  field.value = Array.from(out).sort().join(',');
+  var n = out.size;
+  label.textContent = n
+    ? 'Run again without ' + n + ' well' + (n === 1 ? '' : 's')
+    : 'Click a well to leave it out';
+  go.disabled = (n === 0);
+  clear.disabled = (n === 0);
+ }}
+ document.querySelectorAll('#picker circle.w').forEach(function(c){{
+  c.addEventListener('click', function(){{
+   var w = c.getAttribute('data-well');
+   if (out.has(w)) {{ out.delete(w); c.classList.remove('out'); }}
+   else {{ out.add(w); c.classList.add('out'); }}
+   paint();
+  }});
+ }});
+ clear.addEventListener('click', function(){{
+  out.clear();
+  document.querySelectorAll('#picker circle.w.out').forEach(function(c){{
+   c.classList.remove('out');
+  }});
+  paint();
+ }});
+ paint();
+}})();
+</script>"""
+
     def the_reading() -> str:
         """The most recent reading, drawn on the same plate."""
         readings = [f for f in project.files("results")
@@ -552,7 +645,9 @@ every file says so on its first line.</p>
                       '<p class="hint" style="margin:0">Run a reading through '
                       'the Results stage and the report will appear here.</p>'
                       '</div>')
-        inner = f"{viewer}<h2 class=\"section\">Every file from the analysis</h2>{listing('analysis')}"
+        inner = (f"{viewer}{leave_wells_out()}"
+                 f"<h2 class=\"section\">Every file from the analysis</h2>"
+                 f"{listing('analysis')}")
 
     body = f"""<div class="head">
 <p class="eyebrow">Project</p>
@@ -807,19 +902,70 @@ class Handler(BaseHTTPRequestHandler):
         project.touch()
         return self._go(self._back(self.path, message, "transfers"))
 
-    def _do_analyse(self, project: Project, fields: dict, files: dict):
-        if "data" not in files:
+    def _do_rerun(self, project: Project, fields: dict, files: dict):
+        """Run the last analysis again, without the wells that were clicked."""
+        where = project.folder / "analysis" / "last_run.json"
+        if not where.exists():
+            return self._go(self._back(
+                self.path, ["There is no earlier analysis to run again."],
+                "analysis", bad=True))
+        run = json.loads(where.read_text(encoding="utf-8"))
+        data_path = project.folder / run["data"]
+        map_path = project.folder / run["map"] if run.get("map") else None
+        if not data_path.exists():
+            return self._go(self._back(
+                self.path,
+                [f"The file that analysis was run on, {data_path.name}, is no "
+                 f"longer in this project."], "analysis", bad=True))
+
+        # Hand the same files back to the ordinary analysis, by path rather
+        # than by name and bytes, so running it again ten times leaves one
+        # copy of the reading on disk and not ten. One code path, so a re-run
+        # and a first run cannot drift apart and give two different numbers.
+        here = {"data": data_path}
+        if map_path and map_path.exists():
+            here["map"] = map_path
+        return self._do_analyse(project, {
+            "exclude": "1" if run.get("exclude_flagged") else "",
+            "left_out": fields.get("left_out", ""),
+        }, {}, already_here=here)
+
+    def _do_analyse(self, project: Project, fields: dict, files: dict,
+                    already_here: dict | None = None):
+        """Analyse a reading.
+
+        `files` are newly uploaded. `already_here` are files this project has
+        saved before, passed by path, so running the same analysis again does
+        not leave another copy of the same reading on disk every time.
+        """
+        already_here = already_here or {}
+        if "data" not in files and "data" not in already_here:
             raise PlateReadError("No reading file was chosen.")
-        data_path = project.put("results", files["data"][0], files["data"][1])
+        data_path = (already_here["data"] if "data" in already_here
+                     else project.put("results", files["data"][0],
+                                      files["data"][1]))
         plate = read_plate(data_path)
         wells = plate.data
         map_name = "none"
-        if "map" in files:
+        map_path = None
+        if "map" in already_here:
+            map_path = already_here["map"]
+        elif "map" in files:
             map_path = project.put("results", files["map"][0], files["map"][1])
+        if map_path is not None:
             map_name = map_path.name
             wells = apply_layout(wells, read_layout(map_path))
 
+        # Wells the person has clicked out of the analysis. They are dropped
+        # from the curves but kept in the quality checks, because a bad well
+        # is evidence about the plate even when it is not evidence about the
+        # compound.
+        left_out = {w.strip().upper()
+                    for w in str(fields.get("left_out", "")).split(",")
+                    if w.strip()}
         checks = check_all(wells)
+        if left_out:
+            wells = wells[~wells["well"].astype(str).str.upper().isin(left_out)]
         fits = None
         if "dose" in wells.columns:
             wells = normalise(wells)
@@ -839,16 +985,29 @@ class Handler(BaseHTTPRequestHandler):
         out = project.section("analysis")
         stamp = pd.Timestamp.now().strftime("%Y-%m-%d %H%M")
         report = out / f"report {stamp}.html"
-        write_report(report, wells=wells, source=files["data"][0], checks=checks,
+        write_report(report, wells=wells, source=data_path.name, checks=checks,
                      fits=fits, synergies=synergies,
                      settings={"anyplate version": __version__,
                                "project": project.name,
-                               "data file": files["data"][0],
+                               "data file": data_path.name,
                                "plate map": map_name,
                                "file read as": plate.layout,
                                "plate size": plate.plate_size or "not recognised",
                                "flagged wells excluded": bool(fields.get("exclude")),
+                               "wells left out by hand": (
+                                   ", ".join(sorted(left_out)) if left_out
+                                   else "none"),
                                "run on": "this computer, offline"})
+
+        # Remember what this analysis was run on, so wells can be left out
+        # and the whole thing run again without re-choosing the files.
+        (out / "last_run.json").write_text(json.dumps({
+            "data": str(data_path.relative_to(project.folder)),
+            "map": (str(map_path.relative_to(project.folder))
+                    if map_path is not None else None),
+            "exclude_flagged": bool(fields.get("exclude")),
+            "left_out": sorted(left_out),
+        }, indent=1), encoding="utf-8")
 
         sheets: dict[str, pd.DataFrame] = {"Wells": wells}
         wells.to_csv(out / f"wells {stamp}.csv", index=False)

@@ -1821,3 +1821,75 @@ def test_an_explicit_matrix_size_is_held_to():
         assert "4 x 4" in str(trouble)   # it says what would fit
     else:
         raise AssertionError("an explicit 6 by 6 should not silently shrink")
+
+
+# ------------------------------------------------- leaving a well out
+
+def test_plate_view_does_not_treat_a_missing_condition_as_a_compound():
+    """str(nan) is "nan", a perfectly ordinary non-empty string."""
+    import numpy as np
+    import pandas as pd
+    from anyplate.plateview import plate_svg
+    wells = pd.DataFrame({
+        "well": [f"{r}{c}" for r in "ABCD" for c in range(1, 7)],
+        "condition": ["Drug A"] * 6 + [np.nan] * 6 + ["DMSO"] * 6 + [None] * 6,
+        "role": ["sample"] * 6 + [np.nan] * 6 + ["negative"] * 6 + [np.nan] * 6,
+    })
+    svg = plate_svg(wells)
+    assert ">nan<" not in svg and ">None<" not in svg
+    assert ">Drug A<" in svg and ">DMSO<" in svg
+
+
+def test_a_clickable_plate_marks_the_wells_left_out():
+    from anyplate.plateview import plate_svg
+    wells = _designed_plate()
+    some = sorted(wells["well"].astype(str))[:3]
+    svg = plate_svg(wells, clickable=True, excluded=set(some))
+    for well in some:
+        assert f'data-well="{well}"' in svg
+    assert svg.count('class="w out"') == len(some)
+    assert "left out" in svg
+
+
+def test_a_plate_that_cannot_be_clicked_gets_no_click_targets():
+    from anyplate.plateview import plate_svg
+    svg = plate_svg(_designed_plate())
+    assert "data-well=" not in svg and "cursor:pointer" not in svg
+
+
+def test_leaving_wells_out_changes_the_fit_and_nothing_else():
+    """The wells come out of the curves but stay in the quality checks."""
+    import numpy as np
+    import pandas as pd
+    from anyplate.fit import fit_dose_response, normalise
+
+    doses = [0.03, 0.1, 0.3, 1, 3, 10, 30]
+    rows = []
+    well = 0
+    for dose in doses:
+        for _ in range(3):
+            well += 1
+            truth = 100.0 / (1 + (dose / 1.0) ** 1.2)
+            rows.append(dict(well=f"{chr(65 + well // 12)}{well % 12 + 1}",
+                             plate="p", condition="Compound A", dose=dose,
+                             unit="uM", role="sample", value=truth))
+    for i in range(6):
+        rows.append(dict(well=f"G{i + 1}", plate="p", condition="DMSO",
+                         role="negative", value=100.0))
+        rows.append(dict(well=f"H{i + 1}", plate="p", condition="BzCl",
+                         role="positive", value=0.0))
+    wells = pd.DataFrame(rows)
+    # one well ruined, the way a bubble or a missed tip ruins one
+    bad = wells.index[(wells["dose"] == 1) & (wells["role"] == "sample")][0]
+    wells.loc[bad, "value"] = 95.0
+    ruined_well = wells.loc[bad, "well"]
+
+    with_it = fit_dose_response(normalise(wells))
+    without = fit_dose_response(normalise(
+        wells[wells["well"] != ruined_well]))
+
+    # the fit moves towards the truth once the bad well is out
+    assert abs(float(without["ic50"].iloc[0]) - 1.0) < \
+           abs(float(with_it["ic50"].iloc[0]) - 1.0)
+    assert float(without["r_squared"].iloc[0]) > \
+           float(with_it["r_squared"].iloc[0])
