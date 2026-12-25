@@ -283,7 +283,16 @@ def _part_files(body: bytes, boundary: bytes):
         if 'name="' not in head_text:
             continue
         name = head_text.split('name="', 1)[1].split('"', 1)[0]
-        payload = payload.rstrip(b"\r\n-")
+        # A part's data is followed by exactly one CRLF before the next
+        # boundary, so exactly one comes off. Stripping every trailing
+        # newline and hyphen, as this used to, quietly eats the last line of
+        # a file that ends in a blank line and the tail of one that ends in
+        # "---": the file is then saved a byte or two short of what the
+        # person chose, and nothing says so.
+        if payload.endswith(b"\r\n"):
+            payload = payload[:-2]
+        elif payload.endswith(b"\n"):
+            payload = payload[:-1]
         if 'filename="' in head_text:
             filename = head_text.split('filename="', 1)[1].split('"', 1)[0]
             if filename:
@@ -1043,7 +1052,7 @@ class Handler(BaseHTTPRequestHandler):
                 sheets["Survival vs death"] = comparison
         _excel(out / f"analysis {stamp}.xlsx", sheets)
 
-        parts = [f"{len(wells)} wells read from {files['data'][0]}."]
+        parts = [f"{len(wells)} wells read from {data_path.name}."]
         if fits is not None and len(fits):
             parts.append(f"{len(fits)} curve(s) fitted.")
         for result in synergies:

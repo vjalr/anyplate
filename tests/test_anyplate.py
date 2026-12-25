@@ -1893,3 +1893,198 @@ def test_leaving_wells_out_changes_the_fit_and_nothing_else():
            abs(float(with_it["ic50"].iloc[0]) - 1.0)
     assert float(without["r_squared"].iloc[0]) > \
            float(with_it["r_squared"].iloc[0])
+
+
+# ------------------------------------------- the whole app, through the door
+
+class _App:
+    """The real server, on a real socket, driven over real HTTP.
+
+    Testing the handlers by calling their helpers one at a time misses
+    everything that only happens when a request actually arrives: how the
+    form is parsed, which handler the path finds, what the handler does with
+    the arguments the dispatcher hands it. A re-run shipped broken because
+    every piece of it was tested and the whole was not.
+    """
+
+    def __init__(self, home):
+        import threading
+        from http.server import ThreadingHTTPServer
+        from anyplate.projects import Workspace
+        from anyplate.web import Handler
+
+        Handler.shop = Workspace(home=home)
+        Handler.log_message = lambda *a, **k: None
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def get(self, path):
+        import urllib.request
+        with urllib.request.urlopen(self.base + path) as answer:
+            return answer.read().decode()
+
+    def post(self, path, fields):
+        import urllib.parse
+        import urllib.request
+        body = urllib.parse.urlencode(fields).encode()
+        with urllib.request.urlopen(self.base + path, body) as answer:
+            return answer.read().decode()
+
+    def upload(self, path, files, fields=None):
+        """A multipart POST, the way a browser sends a chosen file."""
+        import urllib.request
+        edge = "----anyplatetest"
+        body = b""
+        for name, value in (fields or {}).items():
+            body += (f"--{edge}\r\nContent-Disposition: form-data; "
+                     f'name="{name}"\r\n\r\n{value}\r\n').encode()
+        for name, where in files.items():
+            body += (f"--{edge}\r\nContent-Disposition: form-data; "
+                     f'name="{name}"; filename="{where.name}"\r\n'
+                     f"Content-Type: text/csv\r\n\r\n").encode()
+            body += where.read_bytes() + b"\r\n"
+        body += f"--{edge}--\r\n".encode()
+        request = urllib.request.Request(
+            self.base + path, body,
+            {"Content-Type": f"multipart/form-data; boundary={edge}"})
+        with urllib.request.urlopen(request) as answer:
+            return answer.read().decode()
+
+
+def test_the_whole_app_from_a_typed_idea_to_a_rerun_without_a_well(tmp_path):
+    from urllib.parse import quote
+
+    app = _App(tmp_path)
+    try:
+        app.post("/new", {"name": "End to end", "note": "one compound"})
+        where = tmp_path / "End to end"
+        assert where.is_dir()
+        base = f"/p/{quote('End to end')}"
+
+        # 1. a plate designed from a sentence
+        app.post(base + "/design", {"text":
+            "Compound A from 100 uM down, seven points, three-fold steps. "
+            "96 plate, three wells each, DMSO and BzCl as a positive control."})
+        assert (where / "design" / "plate_map.csv").exists()
+
+        # 2. the design tab shows the plate and the pre-flight check
+        page = app.get(base + "?tab=design")
+        assert "Before you run it" in page and "plateart" in page
+
+        # 3. a practice reading of that very plate
+        app.post(base + "/practice", {})
+        readings = list((where / "results").glob("practice_reading*.csv"))
+        assert readings
+
+        # 4. analysed against its own map
+        app.upload(base + "/analyse",
+                   {"data": readings[0],
+                    "map": where / "design" / "plate_map.csv"})
+        fits = sorted((where / "analysis").glob("dose_response*.csv"))
+        assert fits, "the analysis produced no curves"
+        before = pd.read_csv(fits[-1])
+        assert len(before) == 1
+
+        # 5. the analysis tab offers the plate to click on
+        page = app.get(base + "?tab=analysis")
+        assert 'id="picker"' in page and "data-well=" in page
+
+        # 6. and a well can be left out, which is where this broke before
+        import json
+        run = json.loads((where / "analysis" / "last_run.json").read_text())
+        assert run["data"] and run["map"]
+        chosen = str(before.index[0]) and "B2"
+        page = app.post(base + "/rerun", {"left_out": chosen})
+        assert "went wrong" not in page, page[page.find("went wrong") - 60:][:200]
+
+        after = json.loads((where / "analysis" / "last_run.json").read_text())
+        assert after["left_out"] == [chosen]
+
+        # and the reading was not copied again to do it
+        assert len(list((where / "results").glob("practice_reading*"))) == \
+            len(readings)
+    finally:
+        app.close()
+
+
+def test_the_app_says_what_is_wrong_instead_of_failing_silently(tmp_path):
+    from urllib.parse import quote
+
+    app = _App(tmp_path)
+    try:
+        app.post("/new", {"name": "Broken", "note": ""})
+        base = f"/p/{quote('Broken')}"
+        # a matrix larger than the dose series, asked for explicitly
+        page = app.post(base + "/design", {"text":
+            "Compound A from 25 uM, four points. Cross it with Compound B "
+            "from 20 uM, four points, 6 by 6 matrix. 96 plate."})
+        assert "needs more doses" in page
+        assert "went wrong" not in page
+
+        # a re-run with nothing to re-run
+        page = app.post(base + "/rerun", {"left_out": "B2"})
+        assert "no earlier analysis" in page
+        assert "went wrong" not in page
+    finally:
+        app.close()
+
+
+def test_an_uploaded_file_is_stored_byte_for_byte(tmp_path):
+    """A file must arrive exactly as it left, to the last byte."""
+    from urllib.parse import quote
+
+    awkward = {
+        "ends_with_newline.csv": b"well,value\r\nA1,100\r\n",
+        "no_trailing_newline.csv": b"well,value\nA1,100",
+        "ends_with_blank_lines.csv": b"well,value\nA1,100\n\n\n",
+        "ends_with_hyphens.csv": b"well,value\nA1,100\n---",
+        "has_a_lone_cr.csv": b"well,value\nA1,100\r",
+    }
+    app = _App(tmp_path)
+    try:
+        app.post("/new", {"name": "Bytes", "note": ""})
+        base = f"/p/{quote('Bytes')}"
+        for name, raw in awkward.items():
+            where = tmp_path / name
+            where.write_bytes(raw)
+            app.upload(base + "/upload", {"file": where}, {"section": "results"})
+            stored = tmp_path / "Bytes" / "results" / name
+            assert stored.exists(), f"{name} was not stored"
+            assert stored.read_bytes() == raw, (
+                f"{name} changed in transit: "
+                f"{raw!r} became {stored.read_bytes()!r}")
+    finally:
+        app.close()
+
+
+def test_a_file_the_project_already_holds_is_not_saved_twice(tmp_path):
+    from urllib.parse import quote
+
+    app = _App(tmp_path)
+    try:
+        app.post("/new", {"name": "Once", "note": ""})
+        base = f"/p/{quote('Once')}"
+        source = tmp_path / "reading.csv"
+        source.write_bytes(b"well,value\nA1,100\n")
+        for _ in range(3):
+            app.upload(base + "/upload", {"file": source},
+                       {"section": "results"})
+        kept = list((tmp_path / "Once" / "results").glob("reading*"))
+        assert len(kept) == 1, [f.name for f in kept]
+
+        # but a different file under the same name is a different file
+        source.write_bytes(b"well,value\nA1,999\n")
+        app.upload(base + "/upload", {"file": source}, {"section": "results"})
+        kept = sorted((tmp_path / "Once" / "results").glob("reading*"))
+        assert len(kept) == 2, [f.name for f in kept]
+        assert {f.read_bytes() for f in kept} == {
+            b"well,value\nA1,100\n", b"well,value\nA1,999\n"}
+    finally:
+        app.close()

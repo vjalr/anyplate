@@ -80,15 +80,27 @@ class Project:
         return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
 
     def put(self, which: str, filename: str, data: bytes) -> Path:
-        """Save a file into a section, never overwriting silently."""
+        """Save a file into a section, never overwriting silently.
+
+        A file whose contents the section already holds under that name is
+        not written again. People routinely choose a file anyplate itself
+        wrote into the project a moment earlier, and a folder that fills up
+        with "reading (2).csv", "reading (3).csv" makes it hard to tell which
+        copy anything was run on. A file with the same name but different
+        contents is a different file and still gets a number.
+        """
         folder = self.section(which)
         stem = Path(filename).name or "file"
         target = folder / stem
         if target.exists():
+            if target.read_bytes() == data:
+                return target
             base, suffix = target.stem, target.suffix
             count = 2
             while target.exists():
                 target = folder / f"{base} ({count}){suffix}"
+                if target.exists() and target.read_bytes() == data:
+                    return target
                 count += 1
         target.write_bytes(data)
         self.touch()
