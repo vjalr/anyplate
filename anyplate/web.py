@@ -23,6 +23,7 @@ from .design import (DesignError, build_design, understand,
                      write_destination_design, write_plate_map)
 from .fit import compare_readouts, fit_dose_response, normalise
 from .layout import apply_layout, read_layout
+from .plateview import plate_svg
 from .practice import suggest_source_plate, write_practice_reading
 from .projects import SECTIONS, Project, ProjectError, Workspace
 from .qc import check_all
@@ -157,6 +158,11 @@ STYLE = """
  .actions{display:flex;gap:12px;align-items:center;margin-top:26px;flex-wrap:wrap}
 
  /* messages */
+ .card.plate{padding-bottom:26px}
+ .plateart{margin-top:4px;display:flex;justify-content:center}
+ .plateart svg circle{transition:opacity .12s ease}
+ .plateart svg:hover circle{opacity:.55}
+ .plateart svg circle:hover{opacity:1}
  .note{background:var(--card);border:1px solid var(--line);border-radius:14px;
    padding:24px 28px 24px 30px;margin:0 0 28px;box-shadow:var(--shadow);
    position:relative;overflow:hidden}
@@ -339,9 +345,66 @@ def _project_page(project: Project, tab: str, message: str = "") -> bytes:
                       f'<span class="size">{shown}</span></li>')
         return f'<ul class="files">{items}</ul>'
 
+    def the_plate() -> str:
+        """The designed plate, drawn, so it can be checked by eye."""
+        where = project.folder / "design" / "plate_map.csv"
+        if not where.exists():
+            return ""
+        try:
+            drawing = plate_svg(read_layout(where), "")
+        except Exception:
+            return ""
+        if not drawing:
+            return ""
+        return (f'<div class="card plate"><h3>The plate</h3>'
+                f'<p class="hint">Each compound has its own colour and each '
+                f'dose its own depth of it, so a dilution series reads as a '
+                f'gradient. Hover a well for what is in it.</p>'
+                f'<div class="plateart">{drawing}</div></div>')
+
+    def the_reading() -> str:
+        """The most recent reading, drawn on the same plate."""
+        readings = [f for f in project.files("results")
+                    if f.suffix.lower() in {".csv", ".tsv", ".txt", ".xlsx"}]
+        if not readings:
+            return ""
+        newest = max(readings, key=lambda f: f.stat().st_mtime)
+        try:
+            wells = read_plate(newest).data
+            column = next((c for c in ("value", "signal", "reading")
+                           if c in wells.columns), None)
+            if column is None:
+                numeric = wells.select_dtypes("number").columns
+                column = next((c for c in numeric if c != "well"), None)
+            if column is None:
+                return ""
+            # One plate and one readout at a time, or two numbers would be
+            # drawn into the same well and only the last would be seen.
+            if "plate" in wells.columns and wells["plate"].nunique() > 1:
+                wells = wells[wells["plate"] == wells["plate"].iloc[0]]
+            readout = ""
+            if "readout" in wells.columns and wells["readout"].notna().any():
+                first = wells["readout"].dropna().iloc[0]
+                wells = wells[wells["readout"] == first]
+                readout = f", {first}"
+            drawing = plate_svg(wells.assign(condition="well"), "",
+                                value=column)
+        except Exception:
+            return ""
+        if not drawing:
+            return ""
+        return (f'<div class="card plate"><h3>The reading</h3>'
+                f'<p class="hint">{html.escape(newest.name + readout)}, drawn on the '
+                f'plate. Dark is a high signal, stretched over the middle '
+                f'96 per cent so one bad well cannot flatten the rest. '
+                f'Edges, streaks and gradients show up here before any '
+                f'number does.</p>'
+                f'<div class="plateart">{drawing}</div></div>')
+
     base = f"/p/{quote(project.name)}"
     if tab == "design":
         inner = f"""
+{the_plate()}
 <div class="card"><h3>Describe the experiment</h3>
 <p class="hint">Write it however it comes out &mdash; full sentences, shorthand,
 a list, numbers spelled out. There is no format to learn. Before anything is
@@ -389,6 +452,7 @@ reach is named rather than quietly delivered short.</p>
 
     elif tab == "results":
         inner = f"""
+{the_reading()}
 <div class="card"><h3>Analyse a plate reading</h3>
 <p class="hint">Whatever the reader exported &mdash; luminescence, absorbance,
 two readouts in one file. The plate map says what was in each well; without it

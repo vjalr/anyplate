@@ -1582,3 +1582,73 @@ def test_the_synergy_figure_offers_every_model_it_could_compute(tmp_path):
     for name in ("HSA", "Bliss", "Loewe", "ZIP"):
         if name not in payload[0]["models"]:
             assert payload[0]["why"][name]
+
+
+# ---------------------------------------------------------------- plate view
+
+def _designed_plate():
+    from anyplate.design import build_design, understand, write_plate_map
+    from anyplate.layout import read_layout
+    import tempfile, os
+    plan, _ = understand(
+        "Drug Alpha from 30 uM down, seven points, three-fold steps. "
+        "Drug Beta from 8 uM, seven points. Cross them for synergy. "
+        "384 plate, three wells each, DMSO and untreated, and BzCl as a "
+        "positive control.")
+    design = build_design(plan)
+    handle = tempfile.NamedTemporaryFile(suffix=".csv", delete=False)
+    handle.close()
+    write_plate_map(design, handle.name)
+    wells = read_layout(handle.name)
+    os.unlink(handle.name)
+    return wells
+
+
+def test_plate_view_draws_every_well_of_the_plate():
+    from anyplate.plateview import plate_svg
+    svg = plate_svg(_designed_plate())
+    assert svg.startswith("<svg")
+    # a 384 plate has 384 wells, drawn whether or not anything is in them
+    assert svg.count("<circle") >= 384
+
+
+def test_plate_view_names_controls_by_compound_not_by_role():
+    from anyplate.plateview import plate_svg
+    svg = plate_svg(_designed_plate())
+    assert "BzCl" in svg          # the compound that is actually in the well
+    assert ">positive<" not in svg  # not the role it plays
+
+
+def test_plate_view_shows_the_dose_as_depth_of_colour():
+    from anyplate.plateview import plate_svg
+    import re
+    svg = plate_svg(_designed_plate())
+    shades = {float(m) for m in re.findall(r'fill-opacity="([0-9.]+)"', svg)}
+    # a seven-point dilution series cannot be drawn in one flat colour
+    assert len(shades) > 4
+
+
+def test_plate_view_labels_every_well_for_hovering():
+    from anyplate.plateview import plate_svg
+    svg = plate_svg(_designed_plate())
+    assert "<title>A1 &#183;" in svg or "<title>" in svg
+    assert svg.count("<title>") >= 100
+
+
+def test_plate_view_survives_an_empty_frame():
+    import pandas as pd
+    from anyplate.plateview import plate_svg
+    assert plate_svg(pd.DataFrame()) == ""
+
+
+def test_plate_view_of_a_reading_shades_by_value():
+    import pandas as pd
+    from anyplate.plateview import plate_svg
+    wells = pd.DataFrame({
+        "well": [f"{r}{c}" for r in "ABCDEFGH" for c in range(1, 13)],
+        "condition": "well",
+    })
+    wells["value"] = range(len(wells))
+    svg = plate_svg(wells, value="value")
+    assert svg.startswith("<svg")
+    assert ">low<" in svg and ">high<" in svg

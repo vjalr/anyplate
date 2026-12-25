@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from . import __version__
+from .plateview import plate_svg
 from .fit import curve_points
 from .read import index_to_row_label
 
@@ -256,7 +257,18 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
     settings_rows = pd.DataFrame(
         [{"setting": key, "value": str(value)} for key, value in settings.items()])
 
-    images = "".join(
+    images = ""
+    if "condition" in wells.columns and wells["condition"].notna().any():
+        # The layout itself, drawn as a plate. A reader checking the work wants
+        # to see where the controls sat and which way the series ran, and no
+        # heatmap of the signal shows that.
+        drawn = plate_svg(wells, "")
+        if drawn:
+            images += (f'<figure class="layout">{drawn}'
+                       f'<figcaption>What was in each well. Colour is the '
+                       f'compound, depth of colour the dose.</figcaption>'
+                       f'</figure>')
+    images += "".join(
         f'<figure><img alt="{html.escape(title)}" '
         f'src="data:image/png;base64,{png}"></figure>'
         for title, png in pictures)
