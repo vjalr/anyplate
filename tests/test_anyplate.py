@@ -2237,3 +2237,208 @@ def test_a_report_with_nothing_wrong_carries_no_warning(tmp_path):
     page = where.read_text(encoding="utf-8")
     assert "not to be trusted" not in page
     assert 'class="doubted"' not in page
+
+
+# ----------------------------------------------- every number, against truth
+
+def test_z_prime_matches_the_published_definition():
+    """Zhang 1999: 1 - 3(sp + sn) / |up - un|."""
+    import numpy as np
+    from anyplate.qc import z_prime
+    negative = np.array([100., 102., 98., 101., 99., 100.])
+    positive = np.array([10., 12., 8., 11., 9., 10.])
+    want = 1 - 3 * (negative.std(ddof=1) + positive.std(ddof=1)) / \
+        abs(negative.mean() - positive.mean())
+    assert abs(z_prime(negative, positive) - want) < 1e-12
+    # controls that overlap must come out negative, not merely small
+    assert z_prime(np.array([100., 80., 120., 90.]),
+                   np.array([95., 75., 115., 85.])) < 0
+
+
+def test_a_curve_built_from_known_parameters_is_recovered():
+    import numpy as np
+    import pandas as pd
+    from anyplate.fit import (absolute_ic50, fit_dose_response,
+                              four_parameter_logistic, normalise)
+
+    bottom, top, ic50, hill = 10.0, 100.0, 5.0, 1.4
+    rows, well = [], 0
+    for dose in [0.05, 0.15, 0.5, 1.5, 5, 15, 50, 150, 500]:
+        for _ in range(3):
+            well += 1
+            rows.append(dict(plate="p", well=f"D{well}", row=3, col=well,
+                             condition="Known", dose=float(dose), unit="uM",
+                             role="sample",
+                             value=float(four_parameter_logistic(
+                                 dose, bottom, top, ic50, hill))))
+    for i in range(6):
+        rows.append(dict(plate="p", well=f"E{i + 1}", row=4, col=i + 1,
+                         condition="DMSO", role="negative", value=100.0))
+        rows.append(dict(plate="p", well=f"F{i + 1}", row=5, col=i + 1,
+                         condition="BzCl", role="positive", value=0.0))
+    got = fit_dose_response(normalise(pd.DataFrame(rows))).iloc[0]
+    assert abs(float(got["ic50"]) - ic50) < 1e-3
+    assert abs(float(got["hill"]) - hill) < 1e-3
+    assert abs(float(got["bottom"]) - bottom) < 1e-2
+    assert abs(float(got["top"]) - top) < 1e-2
+    assert float(got["r_squared"]) > 0.999999
+
+    # the absolute IC50 must evaluate back to exactly 50% on its own curve
+    crossing = absolute_ic50(bottom, top, ic50, hill)
+    assert abs(four_parameter_logistic(crossing, bottom, top, ic50, hill)
+               - 50.0) < 1e-6
+    assert crossing != ic50           # they differ whenever bottom is not 0
+
+
+def test_normalisation_puts_the_controls_at_nought_and_a_hundred():
+    import pandas as pd
+    from anyplate.fit import normalise
+    rows = []
+    for i in range(6):
+        rows.append(dict(plate="p", well=f"A{i + 1}", row=0, col=i + 1,
+                         condition="DMSO", role="negative", value=50000.0))
+        rows.append(dict(plate="p", well=f"B{i + 1}", row=1, col=i + 1,
+                         condition="BzCl", role="positive", value=2000.0))
+    rows.append(dict(plate="p", well="C1", row=2, col=1, condition="X",
+                     dose=1.0, unit="uM", role="sample", value=26000.0))
+    got = normalise(pd.DataFrame(rows)).set_index("well")["normalised"]
+    assert abs(float(got["C1"]) - 50.0) < 1e-9     # exactly halfway
+    assert abs(float(got["A1"]) - 100.0) < 1e-9
+    assert abs(float(got["B1"]) - 0.0) < 1e-9
+
+
+def test_the_edge_check_reports_the_size_that_was_planted():
+    from anyplate.qc import check_all
+    for planted in (0.82, 1.0, 1.25):
+        def ring(r, c, p=planted):
+            return 50000.0 * (p if (r in (0, 7) or c in (1, 12)) else 1.0)
+        found = [c for c in check_all(_plate_with(8, 12, ring))[0].checks
+                 if c.name == "Edge effect"]
+        assert found
+        assert abs(found[0].value - 100 * (planted - 1)) < 0.5, (
+            f"planted {planted}, reported {found[0].value}")
+
+
+def test_an_outlier_is_found_even_when_the_other_wells_agree_exactly():
+    """A median absolute deviation of zero is the clearest case, not a blank.
+
+    In a triplicate reading 100, 100, 10 the deviations from the median are
+    0, 0 and 90, whose median is zero. The check used to divide by that and,
+    rather than fail, give up and report a clean plate.
+    """
+    import pandas as pd
+    from anyplate.qc import find_outliers
+
+    def wells(values):
+        return pd.DataFrame([
+            dict(plate="p", well=f"A{i + 1}", row=0, col=i + 1, condition="X",
+                 dose=1.0, role="sample", value=v)
+            for i, v in enumerate(values)])
+
+    assert list(find_outliers(wells([100., 100., 10.]))["well"]) == ["A3"]
+    assert list(find_outliers(wells([100., 100., 120.]))["well"]) == ["A3"]
+    assert list(find_outliers(wells([1200.] * 4 + [300.]))["well"]) == ["A5"]
+    # and it must not invent one
+    assert find_outliers(wells([100., 100., 100.])).empty
+    assert find_outliers(wells([100., 103., 98.])).empty
+    assert find_outliers(wells([100., 100., 110.])).empty   # under the 15% bar
+    assert find_outliers(wells([100., 100., 100.0001])).empty
+    assert find_outliers(wells([100., 10.])).empty          # two cannot judge
+
+
+def test_drift_says_what_its_percentage_is_a_percentage_of():
+    import pandas as pd
+    from anyplate.qc import check_all
+    wells = _plate_with(8, 12, lambda r, c: 50000.0 * (1 - 0.20 * (c - 1) / 11))
+    across = [c for c in check_all(wells)[0].checks
+              if c.name == "Drift left to right"][0]
+    # measured against the typical reading, as plate uniformity usually is
+    assert abs(across.value + 22.2) < 0.3
+    assert "of the typical reading" in across.message
+
+
+def test_the_synergy_models_agree_with_their_own_equations():
+    import numpy as np
+    from anyplate.synergy import (bliss_reference, hill, hsa_reference,
+                                  loewe_reference)
+    assert hsa_reference(0.30, 0.45) == 0.45
+    assert abs(bliss_reference(0.30, 0.45) - (0.30 + 0.45 - 0.30 * 0.45)) < 1e-12
+
+    # Loewe: where dA/DA + dB/DB = 1, the pair reaches what either drug alone
+    # reaches at its own full dose. 5/10 + 10/20 = 1, so the answer is 0.5.
+    got = loewe_reference(np.array([5.0]), np.array([10.0]),
+                          (1.0, 10.0, 1.0), (1.0, 20.0, 1.0))
+    assert abs(float(got[0, 0]) - float(hill(10.0, 1.0, 10.0, 1.0))) < 1e-6
+
+
+def test_dss_refuses_an_emax_that_is_really_a_percentage():
+    from anyplate.synergy import SynergyError, drug_sensitivity_score
+    good = drug_sensitivity_score(emax=0.90, ic50=1.0, slope=1.0,
+                                  lowest_dose=0.01, highest_dose=100)
+    assert 0.0 < good["dss1"] < 1.0
+    try:
+        drug_sensitivity_score(emax=90.0, ic50=1.0, slope=1.0,
+                               lowest_dose=0.01, highest_dose=100)
+    except SynergyError as trouble:
+        assert "fraction" in str(trouble)
+    else:
+        raise AssertionError("emax of 90 returned a score instead of refusing")
+
+
+def test_dss_matches_a_hand_calculation_at_the_ceiling():
+    """A drug at 100% effect across the whole range: DSS1 = 1 by hand.
+
+    AUC is 100 per cent over 4 log units = 400. The threshold removes
+    10 x 4 = 40. The normaliser is (100 - 10) x 4 = 360. So 360 / 360.
+    """
+    from anyplate.synergy import drug_sensitivity_score
+    got = drug_sensitivity_score(emax=1.0, ic50=0.001, slope=1.0,
+                                 lowest_dose=0.01, highest_dose=100)
+    assert 0.98 < got["dss1"] <= 1.0
+    assert drug_sensitivity_score(emax=0.0, ic50=10.0, slope=1.0,
+                                  lowest_dose=0.01,
+                                  highest_dose=100)["dss1"] == 0.0
+
+
+def test_transfer_volumes_are_the_arithmetic_done_by_hand(tmp_path):
+    """From a 10 mM stock into 50 uL: 10 uM needs 50 nL, 1 uM needs 5 nL."""
+    from anyplate.transfer import (plan_transfers, read_destination_design,
+                                   read_source_plate)
+    (tmp_path / "src.csv").write_text(
+        "Source Plate,Well,Compound,Stock conc,Volume\n"
+        "Source01,A1,Compound A,10 mM,60 ul\n")
+    rows = ["Destination Plate,Well,Compound,Final conc,Final volume"]
+    for i, dose in enumerate([10, 5, 1]):
+        rows.append(f"Dest01,B{i + 2},Compound A,{dose} uM,50 ul")
+    (tmp_path / "dst.csv").write_text("\n".join(rows) + "\n")
+
+    planned = plan_transfers(read_source_plate(tmp_path / "src.csv"),
+                             read_destination_design(tmp_path / "dst.csv"))
+    got = dict(zip(planned.transfers["Destination Well"],
+                   planned.transfers["Transfer Volume"]))
+    assert got == {"B2": 50.0, "B3": 25.0, "B4": 5.0}
+    # and every volume is a whole number of 2.5 nL droplets
+    for volume in got.values():
+        assert abs(volume / 2.5 - round(volume / 2.5)) < 1e-9
+
+
+def test_a_dose_below_one_droplet_is_reported_not_dropped(tmp_path):
+    """The worst outcome is a well that silently receives nothing."""
+    from anyplate.transfer import (plan_transfers, read_destination_design,
+                                   read_source_plate)
+    (tmp_path / "src.csv").write_text(
+        "Source Plate,Well,Compound,Stock conc,Volume\n"
+        "Source01,A1,Compound A,10 mM,60 ul\n")
+    (tmp_path / "dst.csv").write_text(
+        "Destination Plate,Well,Compound,Final conc,Final volume\n"
+        "Dest01,B2,Compound A,10 uM,50 ul\n"
+        "Dest01,B3,Compound A,0.1 uM,50 ul\n")
+
+    planned = plan_transfers(read_source_plate(tmp_path / "src.csv"),
+                             read_destination_design(tmp_path / "dst.csv"))
+    assert len(planned.transfers) == 1          # B3 cannot be dispensed
+    trouble = " ".join(planned.problems)
+    assert "B3" in trouble                      # and it is named
+    # one 2.5 nL droplet of 10 mM into 50 uL is 0.5 uM, and it says so
+    assert "0.5 uM" in trouble
+    assert "1 in 5" in trouble                  # the dilution that would fix it

@@ -453,6 +453,14 @@ def drug_sensitivity_score(emax: float, ic50: float, slope: float,
     """
     if not (highest_dose > lowest_dose > 0):
         raise SynergyError("DSS needs a positive dose range.")
+    if emax > 1.0:
+        # emax is a fraction here while the threshold is a percentage, which
+        # is a trap worth closing: 90 instead of 0.90 runs straight through
+        # the arithmetic and returns about 50, for a score whose ceiling is
+        # 1. A number nobody can tell is wrong is worse than an error.
+        raise SynergyError(
+            f"DSS takes emax as a fraction between 0 and 1, and was given "
+            f"{emax:g}. If that is a percentage, divide it by 100.")
     top = emax * 100.0
     if top <= threshold:
         return {"dss1": 0.0, "dss2": 0.0, "dss3": 0.0,

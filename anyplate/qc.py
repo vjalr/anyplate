@@ -303,7 +303,14 @@ def check_plate(data: pd.DataFrame, plate: str) -> PlateReport:
         direction = "rise" if drift > 0 else "fall"
         checks.append(Check(
             f"Drift {label}", verdict, round(drift, 1),
-            f"Readings {direction} by {abs(drift):.1f}% {label} across the plate"
+            # Say what the percentage is a percentage of. Measured against
+            # the typical reading, which is the usual convention for plate
+            # uniformity and does not blow up when one end reads near zero;
+            # a plate falling from 50000 to 40000 drifts by 20% of its high
+            # side and 22% of its middle, and "falls by 22%" alone invites
+            # the first reading of a number that is the second.
+            f"Readings {direction} {label} across the plate by "
+            f"{abs(drift):.1f}% of the typical reading"
             + ("." if verdict == "pass"
                else ". A drift this size is usually uneven warming, evaporation or "
                     "the dispensing order, and it biases whichever conditions sit "
@@ -349,12 +356,37 @@ def find_outliers(data: pd.DataFrame, threshold: float = 3.5,
         if usable.sum() < 3:
             continue
         median = np.median(values[usable])
-        deviation = np.median(np.abs(values[usable] - median))
-        if deviation == 0:
-            continue
-        scores = 0.6745 * (values - median) / deviation
-        relative = np.abs(values - median) / abs(median) * 100 if median else np.full_like(values, np.inf)
-        hit = usable & (np.abs(scores) > threshold) & (relative > min_difference)
+        apart = np.abs(values[usable] - median)
+        deviation = np.median(apart)
+        relative = (np.abs(values - median) / abs(median) * 100 if median
+                    else np.full_like(values, np.inf))
+
+        if deviation > 0:
+            scores = 0.6745 * (values - median) / deviation
+            odd = np.abs(scores) > threshold
+        else:
+            # A median absolute deviation of zero does not mean there is
+            # nothing to find; it usually means the opposite. In a triplicate
+            # reading 100, 100, 10 the deviations are 0, 0 and 90, whose
+            # median is 0 -- the two good wells agree exactly and the bad one
+            # is as obvious as it could be. Dividing by that zero is
+            # impossible, so this used to give up and report a clean plate.
+            # Fall back to the mean distance from the median, scaled to match
+            # the MAD on normal data, and failing that treat any well that
+            # differs at all as odd. The relative rule below still has to
+            # agree before anything is flagged, so wells that merely differ
+            # in the last digit are not reported.
+            # With the MAD at zero, at least half the wells sit exactly on
+            # the median, so the median is not an average but a consensus,
+            # and any well off it is outside the agreement. Estimating a
+            # spread instead would be worse than useless here: in 100, 100,
+            # 10 the one bad well is the only thing contributing to the
+            # estimate, so it inflates the yardstick it is measured against
+            # and hides itself. The relative rule below still decides whether
+            # the difference is large enough to be worth reporting.
+            odd = np.abs(values - median) > 0
+
+        hit = usable & odd & (relative > min_difference)
         if hit.any():
             flagged.append(group[hit])
     return pd.concat(flagged) if flagged else data.iloc[0:0]
