@@ -182,11 +182,64 @@ def test_the_planted_bad_well_is_found_and_tight_replicates_are_not(examples):
     assert len(flagged) <= 3, "tight replicates should not be flagged as outliers"
 
 
-def test_edge_effects_are_noticed(examples):
-    plate = ap.read_plate(examples / "grid_with_preamble.csv")
-    wells = ap.apply_layout(plate.data, ap.read_layout(examples / "layout_table.csv"))
-    edge = [c for c in ap.check_all(wells)[0].checks if c.name == "Edge effect"]
-    assert edge and edge[0].verdict == "warn" and edge[0].value < 0
+def _plate_with(rows, columns, value_for):
+    """A full plate whose every well is given by value_for(row, column)."""
+    import pandas as pd
+    return pd.DataFrame([
+        {"plate": "p", "well": f"{chr(65 + r)}{c}", "row": r, "col": c,
+         "condition": "Compound A", "role": "sample",
+         "value": value_for(r, c)}
+        for r in range(rows) for c in range(1, columns + 1)])
+
+
+def test_edge_effects_are_noticed():
+    """A plate that really has dried out at the rim must be flagged."""
+    from anyplate.qc import check_all
+
+    def dried(r, c):
+        on_ring = r in (0, 15) or c in (1, 24)
+        return 50000.0 * (0.82 if on_ring else 1.0)
+
+    edge = [c for c in check_all(_plate_with(16, 24, dried))[0].checks
+            if c.name == "Edge effect"]
+    assert edge and edge[0].verdict == "warn"
+    assert -19 < edge[0].value < -17, edge[0].value
+
+
+def test_a_dose_series_across_the_plate_is_not_called_an_edge_effect():
+    """The regression that started this: the drug working, read as drying.
+
+    The edge used to be taken from the smallest and largest row and column of
+    whichever wells were handed to the check. Filter to the sample wells of a
+    plate whose controls occupy the outer columns, and the first and last
+    columns of samples get called edge wells. Those columns hold the lowest
+    and highest dose, so the check reported the dose response itself as
+    evaporation, on a plate with no edge effect whatsoever.
+    """
+    import pandas as pd
+    from anyplate.qc import check_all
+
+    rows = []
+    for r in range(8):
+        for c in range(1, 13):
+            if c in (1, 12):            # controls on the outer columns
+                rows.append({"plate": "p", "well": f"{chr(65 + r)}{c}",
+                             "row": r, "col": c,
+                             "condition": "DMSO" if c == 1 else "BzCl",
+                             "role": "negative" if c == 1 else "positive",
+                             "value": 50000.0 if c == 1 else 3000.0})
+            else:                        # a clean dose series, no edge effect
+                dose = 0.1 * 3 ** (c - 2)
+                rows.append({"plate": "p", "well": f"{chr(65 + r)}{c}",
+                             "row": r, "col": c, "condition": "Compound A",
+                             "dose": dose, "unit": "uM", "role": "sample",
+                             "value": 50000.0 / (1 + (dose / 5.0) ** 1.2)})
+    edge = [c for c in check_all(pd.DataFrame(rows))[0].checks
+            if c.name == "Edge effect"]
+    assert edge, "the check did not run"
+    assert edge[0].verdict == "pass", (
+        f"a clean dose series was reported as an edge effect: "
+        f"{edge[0].value} per cent")
 
 
 # ---------------------------------------------------------------- the maths
@@ -1492,8 +1545,14 @@ def test_empty_outer_wells_are_not_called_an_edge_effect(tmp_path):
     edges = [row for report in check_all(wells)
              for row in report.as_table().to_dict("records")
              if row["check"] == "Edge effect"]
-    # with no edge effect simulated, the empty outer wells must not invent one
-    assert all(abs(row["value"]) < 15 for row in edges), edges
+    # With no edge effect simulated and the outer ring left empty, the check
+    # must not invent one. It may answer with no number at all, which is the
+    # honest answer when no sample well sits on the ring to compare.
+    assert edges, "the edge check did not run"
+    for row in edges:
+        assert row["verdict"] == "pass", row
+        if row["value"] == row["value"]:        # not NaN
+            assert abs(row["value"]) < 15, row
 
 
 def test_a_project_name_keeps_its_punctuation():
@@ -2088,3 +2147,93 @@ def test_a_file_the_project_already_holds_is_not_saved_twice(tmp_path):
             b"well,value\nA1,100\n", b"well,value\nA1,999\n"}
     finally:
         app.close()
+
+
+def test_the_report_says_plainly_when_a_fit_is_not_to_be_trusted(tmp_path):
+    """A flagged fit must not sit in the table looking like a sound one."""
+    import numpy as np
+    import pandas as pd
+    from anyplate.fit import fit_dose_response, normalise
+    from anyplate.qc import check_all
+    from anyplate.report import write_report
+
+    rows = []
+    well = 0
+    # The real failure this came from: one wild well at the lowest dose drags
+    # the top of the curve to its bound, and the midpoint follows it off the
+    # bottom of the dose range.
+    for dose in [0.1, 0.3, 1, 3, 10, 30, 100]:
+        for replicate in range(3):
+            well += 1
+            truth = 50000 * (1 - 0.55 * dose / (dose + 8))
+            if dose == 0.1 and replicate == 0:
+                truth = 110000.0
+            rows.append(dict(plate="p", well=f"{chr(65 + well // 20)}{well % 20 + 1}",
+                             row=well // 20, col=well % 20 + 1,
+                             condition="Runaway", dose=dose, unit="uM",
+                             role="sample", value=truth))
+    # and one that behaves
+    for dose in [0.1, 0.3, 1, 3, 10, 30, 100]:
+        for _ in range(3):
+            well += 1
+            rows.append(dict(plate="p", well=f"{chr(65 + well // 20)}{well % 20 + 1}",
+                             row=well // 20, col=well % 20 + 1,
+                             condition="Well behaved", dose=dose, unit="uM",
+                             role="sample",
+                             value=50000 / (1 + (dose / 3.0) ** 1.3)))
+    for i in range(8):
+        rows.append(dict(plate="p", well=f"N{i + 1}", row=13, col=i + 1,
+                         condition="DMSO", role="negative", value=50000.0))
+        rows.append(dict(plate="p", well=f"O{i + 1}", row=14, col=i + 1,
+                         condition="BzCl", role="positive", value=3000.0))
+
+    wells = normalise(pd.DataFrame(rows))
+    fits = fit_dose_response(wells)
+    doubted = fits[fits["note"].notna() & (fits["note"].astype(str) != "")]
+    assert len(doubted) >= 1, "the runaway fit was not flagged at all"
+
+    where = write_report(tmp_path / "r.html", wells=wells, source="x.csv",
+                         checks=check_all(wells), fits=fits, settings={})
+    page = where.read_text(encoding="utf-8")
+
+    # the warning appears above the fits table, in prose, naming the compound.
+    # Not merely above the first table on the page: the quality checks come
+    # before the curves and have a table of their own.
+    assert "not to be trusted" in page
+    assert page.index("not to be trusted") < page.index("Hill slope"), (
+        "the warning is printed after the table it warns about")
+    assert page.index("<h2>Dose-response</h2>") < page.index("not to be trusted")
+    for _, row in doubted.iterrows():
+        assert f"<strong>{row['condition']}</strong>" in page
+    # and the row itself is marked
+    assert 'class="doubted"' in page
+
+
+def test_a_report_with_nothing_wrong_carries_no_warning(tmp_path):
+    import pandas as pd
+    from anyplate.fit import fit_dose_response, normalise
+    from anyplate.qc import check_all
+    from anyplate.report import write_report
+
+    rows = []
+    well = 0
+    for dose in [0.01, 0.1, 1, 10, 100, 1000]:
+        for _ in range(3):
+            well += 1
+            rows.append(dict(plate="p", well=f"{chr(65 + well // 20)}{well % 20 + 1}",
+                             row=well // 20, col=well % 20 + 1,
+                             condition="Compound A", dose=dose, unit="uM",
+                             role="sample",
+                             value=50000 / (1 + (dose / 3.0) ** 1.3)))
+    for i in range(8):
+        rows.append(dict(plate="p", well=f"H{i + 1}", row=7, col=i + 1,
+                         condition="DMSO", role="negative", value=50000.0))
+        rows.append(dict(plate="p", well=f"I{i + 1}", row=8, col=i + 1,
+                         condition="BzCl", role="positive", value=3000.0))
+    wells = normalise(pd.DataFrame(rows))
+    where = write_report(tmp_path / "r.html", wells=wells, source="x.csv",
+                         checks=check_all(wells),
+                         fits=fit_dose_response(wells), settings={})
+    page = where.read_text(encoding="utf-8")
+    assert "not to be trusted" not in page
+    assert 'class="doubted"' not in page

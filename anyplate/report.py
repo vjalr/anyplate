@@ -158,10 +158,11 @@ def synergy_heatmap(result, model: str = "Bliss"):
     return figure
 
 
-def _table(frame: pd.DataFrame, highlight: str | None = None) -> str:
+def _table(frame: pd.DataFrame, highlight: str | None = None,
+           flag_rows: set | None = None, index_of=None) -> str:
     head = "".join(f"<th>{html.escape(str(column))}</th>" for column in frame.columns)
     body = []
-    for _, row in frame.iterrows():
+    for position, (_, row) in enumerate(frame.iterrows()):
         cells = []
         for column in frame.columns:
             value = row[column]
@@ -173,7 +174,10 @@ def _table(frame: pd.DataFrame, highlight: str | None = None) -> str:
             if highlight and column == highlight and text in VERDICT_COLOUR:
                 colour = f' style="color:{VERDICT_COLOUR[text]};font-weight:600"'
             cells.append(f"<td{colour}>{html.escape(text)}</td>")
-        body.append("<tr>" + "".join(cells) + "</tr>")
+        doubted = bool(flag_rows is not None and index_of is not None
+                       and index_of[position] in flag_rows)
+        body.append(f'<tr{" class=\"doubted\"" if doubted else ""}>'
+                    + "".join(cells) + "</tr>")
     return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table>"
 
 
@@ -214,10 +218,41 @@ def write_report(path: str | Path, *, wells: pd.DataFrame, source: str,
 
     fit_html = ""
     if fits is not None and len(fits):
-        shown = fits.rename(columns={
+        # A fit anyplate does not trust must not sit in the table looking like
+        # one it does. The note explaining why has always been written, in the
+        # eleventh column of a wide table, where it reads as a footnote beside
+        # an IC50 printed in the same weight as every other. Someone skimming
+        # the report takes the number. So the warning comes first, in plain
+        # words, above the table, and the rows it concerns are marked.
+        doubted = fits[fits["note"].notna() & (fits["note"].astype(str) != "")] \
+            if "note" in fits.columns else fits.iloc[0:0]
+        banner = ""
+        if len(doubted):
+            items = "".join(
+                f"<li><strong>{html.escape(str(row['condition']))}</strong> "
+                f"{html.escape(str(row['note']))}</li>"
+                for _, row in doubted.iterrows())
+            how_many = (f"{len(doubted)} of these {len(fits)} curves are"
+                        if len(doubted) > 1 else "One of these curves is")
+            if len(doubted) == len(fits):
+                how_many = ("This curve is" if len(fits) == 1
+                            else f"All {len(fits)} of these curves are")
+            banner = (f'<div class="doubt"><p class="doubthead">{how_many} '
+                      f'not to be trusted as they stand.</p><ul>{items}</ul>'
+                      f'<p class="doubtfoot">The numbers are still printed '
+                      f'below, because hiding them would only move the '
+                      f'problem. Do not quote them without reading the '
+                      f'reason.</p></div>')
+
+        marked = fits.copy()
+        if len(doubted):
+            marked.insert(0, "", ["!" if bad else ""
+                                  for bad in fits.index.isin(doubted.index)])
+        shown = marked.rename(columns={
             "n_points": "points", "ic50": "IC50", "ic50_low": "IC50 low",
             "ic50_high": "IC50 high", "hill": "Hill slope", "r_squared": "R2"})
-        fit_html = f"<h2>Dose-response</h2>{plot_html}{_table(shown)}"
+        fit_html = (f"<h2>Dose-response</h2>{banner}{plot_html}"
+                    f"{_table(shown, flag_rows=set(doubted.index) if len(doubted) else None, index_of=fits.index)}")
 
     synergy_html = ""
     if synergies:

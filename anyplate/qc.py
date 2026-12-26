@@ -135,10 +135,44 @@ def plate_gradient(data: pd.DataFrame) -> tuple[float, float]:
     return drift(rows), drift(cols)
 
 
-def _edge_wells(data: pd.DataFrame) -> pd.Series:
+# The plates an edge check can be run on, smallest first.
+_PLATE_SHAPES = ((2, 3), (3, 4), (4, 6), (6, 8), (8, 12), (16, 24), (32, 48))
+
+
+def plate_shape(data: pd.DataFrame) -> tuple[int, int]:
+    """The physical plate these wells sit on, from the wells present.
+
+    Rows are counted from 0 (A is 0) and columns from 1, which is the
+    convention the reader uses throughout.
+    """
+    deepest = int(data["row"].max()) + 1
+    widest = int(data["col"].max())
+    for rows, columns in _PLATE_SHAPES:
+        if deepest <= rows and widest <= columns:
+            return rows, columns
+    return deepest, widest
+
+
+def _edge_wells(data: pd.DataFrame,
+                shape: tuple[int, int] | None = None) -> pd.Series:
+    """Which of these wells sit on the outer ring of the physical plate.
+
+    The ring has to come from the plate, not from the wells handed in. Taking
+    it from the minimum and maximum of a subset makes the "edge" the bounding
+    box of whatever that subset happens to be: filter to the sample wells of
+    a design that scatters its replicates, and the outermost of those
+    scattered wells get called edge wells even though every one of them sits
+    in the middle of the plate. The check then compares arbitrary wells with
+    other arbitrary wells and reports the difference as evaporation.
+    """
     rows, cols = data["row"], data["col"]
-    return ((rows == rows.min()) | (rows == rows.max())
-            | (cols == cols.min()) | (cols == cols.max()))
+    if shape:
+        deepest, widest = shape
+    else:
+        deepest, widest = int(rows.max()) + 1, int(cols.max())
+    # row 0 is A and row deepest - 1 is the last; columns count from 1
+    return ((rows == 0) | (rows == deepest - 1)
+            | (cols == 1) | (cols == widest))
 
 
 def check_plate(data: pd.DataFrame, plate: str) -> PlateReport:
@@ -225,10 +259,19 @@ def check_plate(data: pd.DataFrame, plate: str) -> PlateReport:
                    if len(mapped_roles) else "sample")
         same_role = plate_data_for_edges[mapped_roles == busiest]
         if len(same_role) >= 12:
-            edge = same_role.loc[_edge_wells(same_role), "value"].to_numpy(dtype=float)
-            inside = same_role.loc[~_edge_wells(same_role), "value"].to_numpy(dtype=float)
+            # the ring of the plate the file came from, not of this subset
+            shape = plate_shape(plate_data)
+            on_ring = _edge_wells(same_role, shape)
+            edge = same_role.loc[on_ring, "value"].to_numpy(dtype=float)
+            inside = same_role.loc[~on_ring, "value"].to_numpy(dtype=float)
             edge, inside = edge[~np.isnan(edge)], inside[~np.isnan(inside)]
-            if len(edge) >= 3 and len(inside) >= 3 and np.mean(inside) != 0:
+            if len(edge) < 3 and len(inside) >= 3:
+                checks.append(Check(
+                    "Edge effect", "pass", None,
+                    f"No {busiest} wells sit on the outer ring of this "
+                    f"{shape[0] * shape[1]}-well plate, so evaporation there "
+                    f"cannot reach them. That is the right way round."))
+            elif len(edge) >= 3 and len(inside) >= 3 and np.mean(inside) != 0:
                 difference = (np.mean(edge) - np.mean(inside)) / np.mean(inside) * 100
                 verdict = "pass" if abs(difference) <= EDGE_EFFECT_WARN else "warn"
                 direction = "higher" if difference > 0 else "lower"
